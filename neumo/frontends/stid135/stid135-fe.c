@@ -1772,25 +1772,33 @@ static int stid135_set_demux_default_stream_id(struct neumo_dvb_frontend* fe) {
 	int ret=0;
 	bool is_dvbs = (p->delivery_system == SYS_DVBS);
 	int stream_id = p->stream_id & 0xff;
+	bool is_dvbs1 = (state->signal_info.standard == FE_SAT_DVBS1_STANDARD);
 #if 0
 	bool is_mis = !is_dvbs && !((state->signal_info.matype >> 5) &0x1);
 #else
 	bool is_mis = !is_dvbs && state->mis_mode;
 #endif
 	bool is_ts = is_dvbs || (((state->signal_info.matype >> 6) &0x3) == 0x3);
-	dprintk("isi=%d/%d  is_dvbs=%d delsys=%d is_mis=%d is_ts=%d\n", state->signal_info.isi,
-					(p->stream_id)&0xff, is_dvbs, p->delivery_system, is_mis, is_ts);
+	dprintk("isi=%d/%d  is_dvbs=%d is_dvbs1=%d delsys=%d is_mis=%d is_ts=%d\n", state->signal_info.isi,
+					(p->stream_id)&0xff, is_dvbs, is_dvbs1, p->delivery_system, is_mis, is_ts);
 	if(stream_id==0xff)
 		stream_id = -1;
 	if(stream_id == -1)
 		stream_id = state->signal_info.isi;
 	//only apply bbframes_auto in very specific case of a multi-stream transport stream
+	// DVB-S (DVBS1) does not support BBFrames - always use TS output
+	if (is_dvbs1) {
+		output_bbframes = false;
+		if (p->output_bbframes)
+			dprintk("DVB-S detected - ignoring output_bbframes=1 request\n");
+	} else {
 #if 0
 	output_bbframes = (p->output_bbframes || (bbframes_auto && is_mis && is_ts
 																						)) && (stream_id!=-1);
 #else
 	output_bbframes = p->output_bbframes || (bbframes_auto && !is_dvbs && is_mis && is_ts);
 #endif
+	}
 	state_dprintk("before: p->output_bbframes=%d/%d stream_id=%d bbframes_auto=%d is_mis=%d is_ts=%d matype=0x%x\n",
 								p->output_bbframes, output_bbframes,
 								stream_id, bbframes_auto, is_mis, is_ts, state->signal_info.matype);
