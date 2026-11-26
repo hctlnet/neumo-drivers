@@ -816,6 +816,38 @@ static enum fe_ioctl_result reserve_tuner_and_rf_in_(struct stv* state, struct f
 	return FE_RESERVATION_FAILED;
 }
 
+/*
+	A slave that has become the only user of its rf_in becomes its master: the master released the rf_in
+	(its device closed) and the slave stayed, but is_master is set only when a reservation is made.
+	The last user could then change the voltage (an exception in stid135_set_voltage), but not the
+	tone, nor send diseqc or a burst - and a second request with the same rf_in only returned
+	FE_RESERVATION_UNCHANGED. Only for an rf_in that our own chip controls.
+	Call with the card locked. Returns true if the state became master.
+*/
+static bool stid135_claim_sole_rf_in_(struct stv* state)
+{
+	struct stv_rf_in_t* rf_in = active_rf_in(state);
+	struct stv_tuner_t* tuner = state->active_tuner;
+	if(state->is_master || !rf_in || !tuner)
+		return false;
+	if(rf_in->reservation.use_count != 1 || tuner->reservation.use_count != 1)
+		return false;
+	if(rf_in->controlling_chip != state->chip)
+		return false;
+	state->is_master = true;
+	state_dprintk("only user of rf_in=%d now: slave becomes master\n", rf_in->rf_in_no);
+	return true;
+}
+
+static bool stid135_claim_sole_rf_in(struct stv* state)
+{
+	bool ret;
+	card_lock(state);
+	ret = stid135_claim_sole_rf_in_(state);
+	card_unlock(state);
+	return ret;
+}
+
 static enum fe_ioctl_result stid135_select_rf_in_(struct stv* state, struct fe_rf_input_control* ic)
 {
 	int err = FE_LLA_NO_ERROR;
@@ -842,6 +874,9 @@ static enum fe_ioctl_result stid135_select_rf_in_(struct stv* state, struct fe_r
 	}
 	if(new_rf_in_no == old_rf_in_no && new_tuner_no == old_tuner_no && ic && old_config_id == ic->config_id) {
 		state_dprintk("BUG: rf_in=%d AND tuner_no=%d unchanged\n", new_rf_in_no, new_tuner_no);
+		//a slave left alone on the rf_in: it is the master now, and the caller must set the rf_in up
+		if(ic->mode != FE_RESERVATION_MODE_SLAVE && stid135_claim_sole_rf_in_(state))
+			return FE_RESERVATION_MASTER;
 		return FE_RESERVATION_UNCHANGED;
 	}
 
@@ -2313,6 +2348,7 @@ static int stid135_set_tone(struct neumo_dvb_frontend* fe, enum fe_sec_tone_mode
 		This is the tuner_owner. tuner_owner=-1 means no owner.
 		We ignore any request to change voltage for all but one adapter, i.e., the master adapter
 	*/
+	stid135_claim_sole_rf_in(state);
 	if(!state->is_master) {
 		if(!rf_in) {
 			state_dprintk("Skipping set_tone=%d; no active rf_in\n", tone);
@@ -2387,6 +2423,7 @@ static int stid135_send_long_master_cmd_(struct stv *state, struct dvb_diseqc_lo
 		We ignore any request to change voltage for all but one adapter, i.e., the master adapter
 		Exceptions: allow unicable signalling
 	*/
+	stid135_claim_sole_rf_in(state);
 	if(!state->is_master) {
 		if(!rf_in) {
 			state_dprintk("Skipping send_master_cmd; no active rf_in\n");
@@ -2546,6 +2583,7 @@ static int stid135_send_burst(struct neumo_dvb_frontend* fe, enum fe_sec_mini_cm
 		This is the tuner_owner. tuner_owner=-1 means no owner.
 		We ignore any request to change voltage for all but one adapter, i.e., the master adapter
 	*/
+	stid135_claim_sole_rf_in(state);
 	if(!state->is_master) {
 		if(!rf_in) {
 			state_dprintk("Skipping send_burst; no active rf_in\n");
