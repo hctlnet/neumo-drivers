@@ -1756,6 +1756,13 @@ static int stid135_read_status_(struct neumo_dvb_frontend* fe, enum fe_status *s
 			int matype;
 			u8 isi_read;
 			fe_stid135_read_hw_matype(state, &matype, &isi_read);
+			/* The packet delineator locked after the search had ended (a
+			 * narrow carrier): the MATYPE was not known then, it is now */
+			if ((state->signal_info.matype < 0 || state->signal_info.matype > 0xff) &&
+			    !p->output_bbframes && fe_stid135_pktdelin_locked(state)) {
+				state_dprintk("MATYPE 0x%x read after a late lock\n", matype);
+				state->signal_info.matype = matype;
+			}
 			if ( !!((matype &0x3) == 0x3) != !!((state->signal_info.matype &0x3) == 0x3)) {
 				//detected rolloff switched between reserved and another value
 				state->signal_info.low_roll_off_detected = true;
@@ -1786,8 +1793,9 @@ static int stid135_read_status_(struct neumo_dvb_frontend* fe, enum fe_status *s
 			state->signal_info.roll_off = FE_SAT_LOW;
 			break;
 		}
+		/* (not known while no frame told it) */
 		p->matype_val = state->signal_info.matype;
-		p->matype_valid = true;
+		p->matype_valid = state->signal_info.matype >= 0 && state->signal_info.matype <= 0xff;
 	} else {
 		p->matype_valid = false;
 	}
@@ -2989,7 +2997,7 @@ static int stid135_scan_sat(struct neumo_dvb_frontend* fe, bool init,
 			memcpy(p->matypes, state->signal_info.isi_list.matypes, sizeof(p->matypes));
 			p->num_matypes = state->signal_info.isi_list.num_matypes;
 			p->matype_val =  state->signal_info.matype;
-			p->matype_valid = true;
+			p->matype_valid = state->signal_info.matype >= 0 && state->signal_info.matype <= 0xff;
 			p->frequency = state->signal_info.frequency;
 			p->symbol_rate = state->signal_info.symbol_rate;
 		}

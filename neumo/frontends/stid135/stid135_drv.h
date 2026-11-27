@@ -862,6 +862,7 @@ fe_lla_error_t get_current_llr(struct stv* state, s32 *current_llr);
 fe_lla_error_t  set_pls_mode_code(struct stv *state, u8 pls_mode, u32 pls_code);
 fe_lla_error_t FE_STiD135_GetFECLock(struct stv* state, u32 TimeOut, BOOL* lock_bool_p);
 fe_lla_error_t fe_stid135_read_hw_matype(struct stv* state, int *matype, u8 *isi_read);
+bool fe_stid135_pktdelin_locked(struct stv* state);
 bool fe_stid135_check_sis_or_mis(u8 matype);
 fe_lla_error_t fe_stid135_get_mod_code(struct stv* state,
 																			 enum fe_sat_modcode *modcode,
