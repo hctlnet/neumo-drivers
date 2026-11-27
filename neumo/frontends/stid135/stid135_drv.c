@@ -4416,17 +4416,21 @@ fe_lla_error_t FE_STiD135_Algo(struct stv* state, BOOL satellite_scan, enum fe_s
 				if(error1)
 					dprintk("demod=%d: ERROR=%d\n", state->nr, error1);
 				vprintk("demod=%d: here first_lock=%d\n", state->nr, fld_value);
-				/* The packet delineator locks after a few BBFrames, and these take
-				 * longer on a narrow carrier: 220 ms were often too short there
-				 * (999 kBd QPSK 5/6), the search failed and left the demod locked
-				 * without data. Wait as many symbols as 220 ms are at 5 MBd, at
-				 * most 3 s. Use the symbol rate the demod has measured: the
+				/* The packet delineator locks a few BBFrames after the FEC
+				 * decodes, and on a narrow carrier that may be long after the
+				 * demod locked: 220 ms were often too short at 999 kBd (QPSK
+				 * 5/6); at 667 kBd (8PSK 3/5) it locked within 1.65 s in about
+				 * half of the searches and 3.2 to 4.5 s after the demod (up to
+				 * 3.0 million symbols) in others - the search had failed by
+				 * then, the demod was left locked, and data came or not. Wait
+				 * as long as 3.5 million symbols take, at least 220 ms, at most
+				 * 6 s. Use the symbol rate the demod has measured: the
 				 * requested one is only a hint for blind tunes (22 MBd by
 				 * default). */
 				u32 limit = 220;
 				u32 symbol_rate = state->signal_info.symbol_rate ?: state->demod_symbol_rate;
-				if (symbol_rate > 0 && symbol_rate < 5000000)
-					limit = min_t(u32, 3000, (220U * 5000000U) / symbol_rate);
+				if (symbol_rate > 0)
+					limit = clamp_t(u32, 3500000000U / symbol_rate, 220, 6000);
 				while ((fld_value != TRUE) && (pdel_status_timeout < limit)) {
 					if (kthread_should_stop() || neumo_dvb_frontend_task_should_stop(&state->fe)) {
 						state_dprintk("exiting on should stop\n");
