@@ -2520,10 +2520,16 @@ static fe_lla_error_t FE_STiD135_GetDemodLock (struct stv* state, u32 TimeOutUNU
 		if (timeout ==0) {
 			error |=  FE_STiD135_GetSymbolRate(state, state->chip->ip.master_clock, &symbol_rate);
 			srate = symbol_rate/1000;
-			if(srate < 300)
-				timeout = 10000;
-			else if (srate < 1500)
-			timeout = 3000000/srate;
+			/* The search of the chip runs in passes, and a pass over a
+			 * narrow carrier takes millions of its symbols - not the same
+			 * on every demod. At 667 kBd the demods 1-4 found the carrier
+			 * in their first pass, after 2.8 s (1.9 million symbols); the
+			 * demods 5-8 after 4.7 s, or, in two searches of three, only in
+			 * a second pass after 8.7 to 9.5 s (6.3 million symbols). With
+			 * 3 million symbols as the limit that second pass was never
+			 * waited for. 7 million symbols, at most 15 s. */
+			if (srate < 1500)
+				timeout = srate ? min_t(u32, 15000, 7000000/srate) : 15000;
 			else
 				timeout = 2000;
 			if (timeout < old_timeout)
