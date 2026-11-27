@@ -4018,7 +4018,9 @@ fe_lla_error_t fe_stid135_get_signal_info(struct stv* state)
 			state_dprintk("MIS DETECTION: error=%d\n", error1);
 		} else {
 			u8 isi_read;
-			fe_stid135_read_hw_matype(state, &pInfo->matype, &isi_read);
+			/* (only what a frame told: fe_stid135_pktdelin_locked) */
+			if (fe_stid135_pktdelin_locked(state))
+				fe_stid135_read_hw_matype(state, &pInfo->matype, &isi_read);
 			error |= fe_stid135_isi_and_modcod_scan(state, false, true);
 		}
 
@@ -5743,6 +5745,26 @@ static fe_lla_error_t fe_stid135_read_hw_matype_(STCHIP_Info_t* hChip,
 
 }
 
+/*
+ * The MATYPE registers hold the header of the BBFrame the packet delineator
+ * took last. Before its first lock at this tune there is none: they hold
+ * what an earlier carrier left, or nothing (seen for a carrier of 667 kBd
+ * that is 0xF2, where the delineator may lock seconds after the demod: 0xF0,
+ * then 0x00 - generic, several input streams).
+ */
+bool fe_stid135_pktdelin_locked(struct stv* state)
+{
+	s32 fld_value = 0;
+
+	if (state->chip->ip.handle_demod->Error)
+		return false;
+	if (ChipGetField(state->chip->ip.handle_demod,
+			 FLD_FC8CODEW_DVBSX_PKTDELIN_PDELSTATUS1_FIRST_LOCK(state->nr+1), &fld_value))
+		return false;
+	/* (a failed read returns all bits set) */
+	return fld_value == 1 && !state->chip->ip.handle_demod->Error;
+}
+
  fe_lla_error_t fe_stid135_read_hw_matype(struct stv* state, int *matype, u8 *isi_read)
 {
 	STCHIP_Info_t* hChip = state->chip->ip.handle_demod;
@@ -5791,6 +5813,13 @@ fe_lla_error_t fe_stid135_manage_matype_info(struct stv* state)
 			state_dprintk("force_matypemsb set to 0");
 			if(error1)
 				dprintk("demod=%d: error=%d\n", state->nr, error1);
+			/* No frame yet (a search that failed, a PLS search that found
+			 * nothing): no MATYPE to read, and none to set the demod up by */
+			if (!fe_stid135_pktdelin_locked(state)) {
+				state_dprintk("packet delineator not locked: MATYPE not read\n");
+				error |= ChipSetField(state->chip->ip.handle_demod, FLD_FC8CODEW_DVBSX_PKTDELIN_TPKTDELIN_TESTBUS_SELECT(Demod), 0);
+				return error;
+			}
 			/* Read Matype */
 			error = (error1 = fe_stid135_read_hw_matype(state, &matype_info, &isi));
 			genuine_matype = matype_info;
