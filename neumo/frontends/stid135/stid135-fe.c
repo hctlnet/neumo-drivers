@@ -1605,6 +1605,8 @@ static void stid135_dump_vcm_registers(struct stv *state)
 	printk(KERN_INFO "stid135: === end VCM register dump ===\n");
 }
 
+static int stid135_set_demux_default_stream_id(struct neumo_dvb_frontend* fe);
+
 static int stid135_read_status_(struct neumo_dvb_frontend* fe, enum fe_status *status)
 {
 	struct stv *state = fe->demodulator_priv;
@@ -1627,6 +1629,23 @@ static int stid135_read_status_(struct neumo_dvb_frontend* fe, enum fe_status *s
 	p->pre_bit_count.len =1;
 	p->pre_bit_count.stat[0].scale = FE_SCALE_NOT_AVAILABLE;
 
+	/* the packet delineator locks later than the demodulator, often after
+	 * the MATYPE was looked for (set_parameters): read it now, and set the
+	 * output up for it (a stream that is no TS: its BBFrames) */
+	s32 first_lock = 0;
+	if (!(state->signal_info.matype >= 0 && state->signal_info.matype <= 0xff) &&
+			state->signal_info.has_lock &&
+			!ChipGetField(state->chip->ip.handle_demod,
+										FLD_FC8CODEW_DVBSX_PKTDELIN_PDELSTATUS1_FIRST_LOCK(state->nr+1), &first_lock) &&
+			first_lock == 1) {
+		fe_stid135_manage_matype_info(state);
+		state_dprintk("MATYPE read after the lock: 0x%x\n", state->signal_info.matype);
+		if (state->signal_info.matype >= 0 && state->signal_info.matype <= 0xff) {
+			stid135_set_demux_default_stream_id(fe);
+			if (p->output_bbframes && !state->signal_info.bbframes_on)
+				stid135_set_bbframe_output(state);
+		}
+	}
 	err = fe_stid135_get_lock_status(state, NULL, NULL, NULL);
 	if(state->signal_info.has_carrier)
 		*status |= (FE_HAS_SIGNAL|FE_HAS_CARRIER);
@@ -1908,6 +1927,7 @@ static int stid135_set_demux_default_stream_id(struct neumo_dvb_frontend* fe) {
 	bool is_mis = !is_dvbs && state->mis_mode;
 #endif
 	bool is_ts = is_dvbs || (((state->signal_info.matype >> 6) &0x3) == 0x3);
+	bool matype_known = state->signal_info.matype >= 0 && state->signal_info.matype <= 0xff;
 	dprintk("isi=%d/%d  is_dvbs=%d is_dvbs1=%d delsys=%d is_mis=%d is_ts=%d\n", state->signal_info.isi,
 					(p->stream_id)&0xff, is_dvbs, is_dvbs1, p->delivery_system, is_mis, is_ts);
 	if(stream_id==0xff)
@@ -1925,7 +1945,10 @@ static int stid135_set_demux_default_stream_id(struct neumo_dvb_frontend* fe) {
 	output_bbframes = (p->output_bbframes || (bbframes_auto && is_mis && is_ts
 																						)) && (stream_id!=-1);
 #else
-	output_bbframes = p->output_bbframes || (bbframes_auto && !is_dvbs && is_mis && is_ts);
+	/* (a stream that is no transport stream - generic or GSE, MATYPE known -
+	 * has no other way out: the TS output finds no packets in it) */
+	output_bbframes = p->output_bbframes ||
+		(bbframes_auto && !is_dvbs && ((is_mis && is_ts) || (!is_ts && matype_known)));
 #endif
 	}
 	state_dprintk("before: p->output_bbframes=%d/%d stream_id=%d bbframes_auto=%d is_mis=%d is_ts=%d matype=0x%x\n",
