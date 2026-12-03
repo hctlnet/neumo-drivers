@@ -1790,6 +1790,17 @@ fe_lla_error_t fe_stid135_get_lock_status(struct stv* state, bool*carrier_lock, 
 
 		error |= (error1=ChipGetField(state->chip->ip.handle_demod,
 																	FLD_FC8CODEW_DVBSX_PKTDELIN_PDELSTATUS1_PKTDELIN_LOCK(state->nr+1), &(fld_value[1])));
+		/* a stream that is no transport stream (generic or GSE, MATYPE read):
+		 * the packet delineator does not lock on its packets - a continuous
+		 * stream has none -, its BBFrames are what is decoded (FIRST_LOCK) */
+		if (!fld_value[1] && state->signal_info.matype >= 0 && state->signal_info.matype <= 0xff &&
+				((state->signal_info.matype >> 6) & 0x3) != 0x3) {
+			s32 first = 0;
+			if (!ChipGetField(state->chip->ip.handle_demod,
+												FLD_FC8CODEW_DVBSX_PKTDELIN_PDELSTATUS1_FIRST_LOCK(state->nr+1), &first) &&
+					first == 1)
+				fld_value[1] = 1;
+		}
 		state->signal_info.has_viterbi = fld_value[0] & fld_value[1];
 		if(error1) {
 			state_dprintk("error getting pktdelin\n");
@@ -1799,6 +1810,10 @@ fe_lla_error_t fe_stid135_get_lock_status(struct stv* state, bool*carrier_lock, 
 		//fld_value[2]==0 means that packets with errors have been received
 		error |= (error1=ChipGetField(state->chip->ip.handle_demod,
 																	FLD_FC8CODEW_DVBSX_HWARE_TSSTATUS_TSFIFO_LINEOK(state->nr+1), &(fld_value[2])));
+		/* (no TS lines to check in such a stream) */
+		if (state->signal_info.matype >= 0 && state->signal_info.matype <= 0xff &&
+				((state->signal_info.matype >> 6) & 0x3) != 0x3)
+			fld_value[2] = 1;
 
 		state->signal_info.has_sync = fld_value[0] & fld_value[1] & fld_value[2];
 
