@@ -12816,7 +12816,8 @@ void state_chip_lock_(struct stv* state, const char*func, int line) {
 		const char *fn = lock->func;
 		if(!fn)
 			fn="??";
-		state_dprintk_(func, line, "Waiting for chip mutex created at %s:%d by demod=%d.%d\n", fn, lock->line, lock->chip_no, lock->demod);
+		if(stid135_verbose)
+			state_dprintk_(func, line, "Waiting for chip mutex created at %s:%d by demod=%d.%d\n", fn, lock->line, lock->chip_no, lock->demod);
 		mutex_lock(&lock->mutex);
 #ifdef DEBUG_LOCK
 		state_dprintk_(func, line, "card mutex locked now\n");
