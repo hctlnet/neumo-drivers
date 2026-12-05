@@ -1815,7 +1815,7 @@ fe_lla_error_t fe_stid135_get_lock_status(struct stv* state, bool*carrier_lock, 
 													FLD_FC8CODEW_DVBSX_DEMOD_DSTATUS_TMGLOCK_QUALITY(state->nr+1),
 																	&(fld_value[4])));
 		state->signal_info.has_timing_lock =  fld_value[4]&2;
-		dprintk("FE_SAT_DVBS2_FOUND fld_values= 0x%x 0x%x 0x%x 0x%x\n", fld_value[0], fld_value[1],
+		vprintk("FE_SAT_DVBS2_FOUND fld_values= 0x%x 0x%x 0x%x 0x%x\n", fld_value[0], fld_value[1],
 						fld_value[2], fld_value[4]);
 		if(error1) {
 			state_dprintk("error getting tmglockquality\n");
