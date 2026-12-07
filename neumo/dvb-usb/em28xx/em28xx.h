@@ -20,6 +20,7 @@
 
 #include <linux/workqueue.h>
 #include <linux/i2c.h>
+#include <linux/mod_devicetable.h> /* struct usb_device_id */
 #include <linux/mutex.h>
 #include <linux/kref.h>
 #include <linux/videodev2.h>
