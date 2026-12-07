@@ -50,7 +50,7 @@
  * Maximum number of Delivery systems per frontend. It
  * should be smaller or equal to 32
  */
-#define MAX_DELSYS	8
+#define MAX_DELSYS	16
 
 /* Helper definitions to be used at frontend drivers */
 #define kHz 1000UL
