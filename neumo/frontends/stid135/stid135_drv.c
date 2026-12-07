@@ -2961,11 +2961,11 @@ fe_lla_error_t	fe_stid135_search(struct stv* state,
 		if(error1)
 			dprintk("demod=%d: error=%d\n", state->nr, error1);
 
-			error |= (error1=ChipSetField(state->chip->ip.handle_demod, FLD_FC8CODEW_DVBSX_DEMOD_SLICESEL_DEMODFLT_SLICESEL(demod), 4));
-			if(error1)
-				dprintk("demod=%d: error=%d\n", state->nr, error1);
+		error |= (error1=ChipSetField(state->chip->ip.handle_demod, FLD_FC8CODEW_DVBSX_DEMOD_SLICESEL_DEMODFLT_SLICESEL(demod), 4));
+		if(error1)
+			dprintk("demod=%d: error=%d\n", state->nr, error1);
 
-			/* no else part as it is done by set_reg_init_values() function */
+		/* no else part as it is done by set_reg_init_values() function */
 	}
 #ifdef ATB
 		error |= ChipSetField(state->chip->ip.handle_demod, FLD_FC8CODEW_DVBSX_DEMOD_DEMOD_ROLLOFF_CONTROL(demod), 2);
