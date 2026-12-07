@@ -1583,7 +1583,7 @@ static int stid135_set_parameters(struct neumo_dvb_frontend* fe)
         u32 m = p->modcod_filter;
         u32 j = 0;
 				u32 i;
-				struct fe_sat_dvbs2_mode_t modcode_mask[FE_SAT_MODCODE_UNKNOWN*4];
+				struct fe_sat_dvbs2_mode_t *modcode_mask = state->modcode_mask;
         dev_dbg(&state->chip->i2c->dev, "%s: set Modcode mask %x!\n", __func__, p->modcod_filter);
         m >>= 1;
 				state_dprintk("XXXX modcode FILTER p->modcode=0x%x\n", p->modcod_filter);

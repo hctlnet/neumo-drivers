@@ -490,6 +490,7 @@ struct stv {
 	struct constellation_scan_state constellation_scan_state;
 
 	bool modcode_filter; //for set the modcode
+	struct fe_sat_dvbs2_mode_t modcode_mask[FE_SAT_MODCODE_UNKNOWN*4]; /* filled by set_parameters, too big for the stack */
 	struct kobject* sysfs_kobject;
 
 	/* AGC lock state for unicable blindscan */
