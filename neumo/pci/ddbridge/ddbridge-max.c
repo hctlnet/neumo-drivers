@@ -76,6 +76,8 @@ static int lnb_command(struct ddb *dev, u32 link, u32 lnb, u32 cmd)
 }
 
 static int max_set_input(struct neumo_dvb_frontend *fe, int in);
+static int max_set_rf_input(struct neumo_dvb_frontend *fe,
+			    struct fe_rf_input_control *rf_input);
 
 static int max_emulate_switch(struct neumo_dvb_frontend *fe, u8 *cmd, u32 len)
 {
@@ -113,12 +115,19 @@ static int max_send_master_cmd(struct neumo_dvb_frontend *fe,
 
 	if (cmd->msg_len &&
 	    cmd->msg_len == input_diseqc_sequence_length &&
-	    !memcmp(cmd->msg, input_diseqc_sequence, cmd->msg_len - 1))
+	    !memcmp(cmd->msg, input_diseqc_sequence, cmd->msg_len - 1)) {
+#ifdef KERNEL_DVB_CORE
 		return max_set_input(fe, cmd->msg[cmd->msg_len - 1] & 0x0f);
-
+#else
+		/* neumo: the input selection of the frontend is ops.set_rf_input */
+		if (dvb->fe->ops.set_rf_input == max_set_rf_input)
+			return max_set_input(fe, cmd->msg[cmd->msg_len - 1] & 0x0f);
+		else
+			return 0;
+#endif
+	}
 	if (dvb->diseqc_send_master_cmd)
 		dvb->diseqc_send_master_cmd(fe, cmd);
-
 	mutex_lock(&dev->link[port->lnr].lnb.lock);
 	ddbwritel(dev, 0, tag | base | LNB_BUF_LEVEL(dvb->input));
 	for (i = 0; i < cmd->msg_len; i++)
@@ -219,6 +228,8 @@ static int max_set_input_unlocked(struct neumo_dvb_frontend *fe, int in)
 
 	if (in > 3)
 		return -EINVAL;
+	//lnb_set_tone(dev, port->lnr, input->nr, SEC_TONE_OFF);
+
 	if (dvb->input != in) {
 		u32 bit = (1ULL << input->nr);
 		u32 obit = dev->link[port->lnr].lnb.voltage[dvb->input] & bit;
@@ -433,32 +444,54 @@ static int mxl_fw_read(void *priv, u8 *buf, u32 len)
 int ddb_lnb_init_fmode(struct ddb *dev, struct ddb_link *link, u32 fm)
 {
 	u32 l = link->nr;
+	int i, j;
 
-	if (link->lnb.fmode == fm)
-		return 0;
-	dev_info(dev->dev, "Set fmode link %u = %u\n", l, fm);
 	mutex_lock(&link->lnb.lock);
-	if (fm == 2 || fm == 1) {
-		if (fmode_sat >= 0) {
-			lnb_set_sat(dev, l, 0, fmode_sat, 0, 0);
-			if (old_quattro) {
-				lnb_set_sat(dev, l, 1, fmode_sat, 0, 1);
-				lnb_set_sat(dev, l, 2, fmode_sat, 1, 0);
-			} else {
-				lnb_set_sat(dev, l, 1, fmode_sat, 1, 0);
-				lnb_set_sat(dev, l, 2, fmode_sat, 0, 1);
+	if (link->lnb.fmode != fm) {
+		dev_info(dev->dev, "Set fmode link %u = %u\n", l, fm);
+		if (fm == 2 || fm == 1) {
+			if (fmode_sat >= 0) {
+				lnb_set_sat(dev, l, 0, fmode_sat, 0, 0);
+				if (old_quattro) {
+					lnb_set_sat(dev, l, 1, fmode_sat, 0, 1);
+					lnb_set_sat(dev, l, 2, fmode_sat, 1, 0);
+				} else {
+					lnb_set_sat(dev, l, 1, fmode_sat, 1, 0);
+					lnb_set_sat(dev, l, 2, fmode_sat, 0, 1);
+				}
+				lnb_set_sat(dev, l, 3, fmode_sat, 1, 1);
 			}
-			lnb_set_sat(dev, l, 3, fmode_sat, 1, 1);
+			lnb_set_tone(dev, l, 0, SEC_TONE_OFF);
+			if (old_quattro) {
+				lnb_set_tone(dev, l, 1, SEC_TONE_OFF);
+				lnb_set_tone(dev, l, 2, SEC_TONE_ON);
+			} else {
+				lnb_set_tone(dev, l, 1, SEC_TONE_ON);
+				lnb_set_tone(dev, l, 2, SEC_TONE_OFF);
+			}
+			lnb_set_tone(dev, l, 3, SEC_TONE_ON);
 		}
-		lnb_set_tone(dev, l, 0, SEC_TONE_OFF);
-		if (old_quattro) {
-			lnb_set_tone(dev, l, 1, SEC_TONE_OFF);
-			lnb_set_tone(dev, l, 2, SEC_TONE_ON);
-		} else {
-			lnb_set_tone(dev, l, 1, SEC_TONE_ON);
-			lnb_set_tone(dev, l, 2, SEC_TONE_OFF);
+	}
+	/* Re-pin every attached demod of this link to the mode's canonical 
+	 * map on every write.
+	 * 
+	 * Re-writing the current fmode normalizes a drifted card. 
+	 * Skip frontends whose sec_priv is not wired yet
+	 */
+	for (i = 0; i < dev->port_num; i++) {
+		struct ddb_port *port = &dev->port[i];
+
+		if (port->lnr != l || port->class != DDB_PORT_TUNER)
+			continue;
+		for (j = 0; j < 2; j++) {
+			struct ddb_input *in = port->input[j];
+			struct ddb_dvb *dvb = &port->dvb[j];
+
+			if (!in || !dvb->fe || !dvb->fe->sec_priv)
+				continue;
+			max_set_input_unlocked(dvb->fe,
+					       fm >= 3 ? 0 : (int)(in->nr & 3));
 		}
-		lnb_set_tone(dev, l, 3, SEC_TONE_ON);
 	}
 	link->lnb.fmode = fm;
 	mutex_unlock(&link->lnb.lock);
@@ -544,10 +577,10 @@ int ddb_fe_attach_mci(struct ddb_input *input, u32 type)
 	int demod, tuner;
 	int fm = fmode;
 
-	demod = input->nr;
-	tuner = demod & 3;
+	tuner = demod = input->nr;
 	switch (type) {
 	case DDB_TUNER_MCI_SX8:
+		tuner = demod & 3;
 		if (fm >= 3)
 			tuner = 0;
 		dvb->fe = ddb_sx8_attach(input, demod, tuner, &dvb->set_input);
@@ -555,21 +588,24 @@ int ddb_fe_attach_mci(struct ddb_input *input, u32 type)
 		break;
 	case DDB_TUNER_MCI_M4:
 		fm = 0;
-		dvb->fe = ddb_mx_attach(input, demod, tuner, 0);
+		if (!demod)
+			ddb_mci_cmd_link_simple(link, MCI_CMD_SET_INPUT_CONFIG,
+						0xff, 3);
+		dvb->fe = ddb_mx_attach(input, demod, tuner, delmode & 4);
 		dvb->input = tuner;
 		break;
 	case DDB_TUNER_MCI_M8:
 		fm = 3;
 		if (!demod)
 			ddb_mci_cmd_link_simple(link, MCI_CMD_SET_INPUT_CONFIG,
-						0xff, (delmode & 0x10) | 3);
-		dvb->fe = ddb_mx_attach(input, demod, tuner, 3);
+						0xff, 3);
+		dvb->fe = ddb_mx_attach(input, demod, tuner, 3 | (delmode & 4));
 		dvb->input = 0;
 		break;
 	case DDB_TUNER_MCI_M8A:
 	case DDB_TUNER_MCI_M8E:
 		fm = 3;
-		dvb->fe = ddb_mx_attach(input, demod, tuner, 3);
+		dvb->fe = ddb_mx_attach(input, demod, tuner, 7);
 		dvb->input = 0;
 		break;
 	case DDB_TUNER_MCI_M2:
@@ -578,6 +614,7 @@ int ddb_fe_attach_mci(struct ddb_input *input, u32 type)
 		
                 // delmode: 0 - sat,sat  1-cable,cable/sat 2-cable,cable
 		switch (delmode & 3) {
+		default:
 		case 0:
 			mode = 2;
 			mmode = 2;  /* M_S */
@@ -593,8 +630,8 @@ int ddb_fe_attach_mci(struct ddb_input *input, u32 type)
 		}
 		if (!demod)
 			ddb_mci_cmd_link_simple(link, MCI_CMD_SET_INPUT_CONFIG,
-						0xff, mode | (delmode & 0x10));
-		dvb->fe = ddb_mx_attach(input, demod, tuner, mmode);
+						0xff, mode);
+		dvb->fe = ddb_mx_attach(input, demod, tuner, mmode | (delmode & 4));
 		dvb->input = tuner;
 		fm = 0;
 		break;

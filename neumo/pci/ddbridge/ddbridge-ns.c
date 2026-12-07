@@ -66,7 +66,7 @@ static void ns_free(struct dvbnss *nss)
 	struct ddb *dev = input->port->dev;
 
 	mutex_lock(&dev->mutex);
-	dns->input = 0;
+	dns->input = NULL;
 	mutex_unlock(&dev->mutex);
 }
 
@@ -198,6 +198,8 @@ static int ns_set_ci(struct dvbnss *nss, u8 ci)
 
 	dev_info(dev->dev, "DDBridge: input %d.%d to ci %d at port %d\n",
 		 input->port->lnr, input->nr, ci, ciport);
+	if (ciport > 3)
+		return 0;
 	ddbwritel(dev, (input->port->lnr << 21) | (input->nr << 16) | 0x1c,
 		  TS_CONTROL(dev->port[ciport].output));
 	usleep_range(1, 5);
@@ -248,6 +250,7 @@ static int ns_set_rtcp_msg(struct dvbnss *nss, u8 *msg, u32 len)
 	struct ddb_ns *dns = (struct ddb_ns *)nss->priv;
 	u32 off = STREAM_PACKET_ADR(dns->nr);
 	u32 coff = 96;
+	u32 plen;
 	u16 wlen;
 
 	if (!len) {
@@ -256,7 +259,15 @@ static int ns_set_rtcp_msg(struct dvbnss *nss, u8 *msg, u32 len)
 			  STREAM_CONTROL(dns->nr));
 		return 0;
 	}
-	if (copy_from_user(dns->p + coff + dns->rtcp_len, msg, len))
+	/* the message is zero padded to a multiple of 4 bytes below */
+	if (len > sizeof(dns->p))
+		return -EINVAL;
+	plen = (len + 3) & ~3u;
+	if (dns->rtcp_len > sizeof(dns->p) - coff ||
+	    plen > sizeof(dns->p) - coff - dns->rtcp_len)
+		return -EINVAL;
+	if (copy_from_user(dns->p + coff + dns->rtcp_len,
+			   (void __user *) msg, len))
 		return -EFAULT;
 	dns->p[coff + dns->rtcp_len - 2] = (len >> 8);
 	dns->p[coff + dns->rtcp_len - 1] = (len & 0xff);
@@ -377,8 +388,12 @@ static int ns_set_ts_packets(struct dvbnss *nss, u8 *buf, u32 len)
 
 	if (nss->params.flags & DVB_NS_RTCP)
 		return -EINVAL;
+	if (dns->ts_offset > sizeof(dns->p) ||
+	    len > sizeof(dns->p) - dns->ts_offset)
+		return -EINVAL;
 
-	if (copy_from_user(dns->p + dns->ts_offset, buf, len))
+	if (copy_from_user(dns->p + dns->ts_offset,
+			   (void __user *) buf, len))
 		return -EFAULT;
 	ddbcpyto(dev, off, dns->p, sizeof(dns->p));
 	return 0;

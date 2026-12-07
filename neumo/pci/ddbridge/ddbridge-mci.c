@@ -92,9 +92,12 @@ static int ddb_mci_cmd_raw_unlocked(struct ddb_link *link,
 	val = ddblreadl(link, control);
 	if (val & (MCI_CONTROL_RESET | MCI_CONTROL_START_COMMAND))
 		return -EIO;
-	if (cmd && cmd_len)
+	if (cmd && cmd_len) {
 		for (i = 0; i < cmd_len; i++)
 			ddblwritel(link, cmd[i], command + i * 4);
+		for (; i < sizeof(struct mci_command) / 4; i++)
+			ddblwritel(link, 0, command + i * 4);
+	}
 	val |= (MCI_CONTROL_START_COMMAND |
 		MCI_CONTROL_ENABLE_DONE_INTERRUPT);
 	ddblwritel(link, val, control);
@@ -127,17 +130,36 @@ static int ddb_mci_cmd_raw_unlocked(struct ddb_link *link,
 	return 0;
 }
 
-int ddb_mci_cmd_link(struct ddb_link *link,
-		     struct mci_command *command,
-		     struct mci_result *result)
+static int ddb_mci_cmd_link_raw(struct ddb_link *link,
+				struct mci_command *command, u32 command_len,
+				struct mci_result *result, u32 result_len)
 {
-	struct mci_result res;
 	int stat;
 
 	if (!link->mci_ok)
 		return -EFAULT;
-	if (!result)
-		result = &res;
+	if (!command)
+		return -EINVAL;
+	if (!command_len)
+		command_len = sizeof(*command)/sizeof(u32);
+	if (result && !result_len)
+		result_len = sizeof(*result)/sizeof(u32);
+	mutex_lock(&link->mci_lock);
+	stat = ddb_mci_cmd_raw_unlocked(link,
+					(u32 *)command, command_len,
+					(u32 *)result, result_len);
+	mutex_unlock(&link->mci_lock);
+	return stat;
+}
+
+int ddb_mci_cmd_link(struct ddb_link *link,
+		     struct mci_command *command,
+		     struct mci_result *result)
+{
+	int stat;
+
+	if (!link->mci_ok)
+		return -EFAULT;
 	mutex_lock(&link->mci_lock);
 	stat = ddb_mci_cmd_raw_unlocked(link,
 					(u32 *)command,
@@ -145,10 +167,6 @@ int ddb_mci_cmd_link(struct ddb_link *link,
 					(u32 *)result,
 					sizeof(*result)/sizeof(u32));
 	mutex_unlock(&link->mci_lock);
-	if (command && result && (result->status & 0x80))
-		dev_warn(link->dev->dev,
-			 "mci_command 0x%02x, error=0x%02x\n",
-			 command->command, result->status);
 	return stat;
 }
 
@@ -160,7 +178,7 @@ int ddb_mci_cmd_link_simple(struct ddb_link *link, u8 command, u8 demod, u8 valu
 	cmd.command = command;
 	cmd.demod = demod;
 	cmd.params8[0] = value;
-	return ddb_mci_cmd_link(link, &cmd, 0);
+	return ddb_mci_cmd_link_raw(link, &cmd, 2, NULL, 0);
 }
 
 static void mci_handler(void *priv)
@@ -179,24 +197,11 @@ int mci_init(struct ddb_link *link)
 	result = mci_reset(link);
 	if (result < 0)
 		return result;
-	if (link->ids.device == 0x0009  || link->ids.device == 0x000b)
-		ddblwritel(link, SX8_TSCONFIG_MODE_NORMAL, SX8_TSCONFIG);
-	
 	ddb_irq_set(link->dev, link->nr,
 		    link->info->regmap->irq_base_mci,
 		    mci_handler, link);
 	link->mci_ok = 1;
 	return result;
-}
-
-int mci_cmd_val(struct ddb_link *link, uint32_t cmd, uint32_t val)
-{
-	struct mci_result result;
-	struct mci_command command;
-
-	command.command_word = cmd;
-	command.params[0] = val;
-	return ddb_mci_cmd_link(link, &command, &result);
 }
 
 /****************************************************************************/
@@ -206,32 +211,15 @@ int ddb_mci_cmd(struct mci *state,
 		struct mci_command *command,
 		struct mci_result *result)
 {
-	return ddb_mci_cmd_link(state->base->link, command, result);
-}
-
-
-static int ddb_mci_cmd_raw(struct mci *state,
-			   struct mci_command *command, u32 command_len,
-			   struct mci_result *result, u32 result_len)
-{
-	struct ddb_link *link = state->base->link;
-	int stat;
-
-	mutex_lock(&link->mci_lock);
-	stat = ddb_mci_cmd_raw_unlocked(link,
-					(u32 *)command, command_len,
-					(u32 *)result, result_len);
-	mutex_unlock(&link->mci_lock);
-	return stat;
+	return ddb_mci_cmd_link_raw(state->base->link, command, 0, result, 0);
 }
 
 int ddb_mci_get_status(struct mci *mci, struct mci_result *res)
 {
-	struct mci_command cmd;
+	struct mci_command cmd =
+		{ .command = MCI_CMD_GETSTATUS, .demod = mci->demod};
 
-	cmd.command = MCI_CMD_GETSTATUS;
-	cmd.demod = mci->demod;
-	return ddb_mci_cmd_raw(mci, &cmd, 1, res, 1);
+	return ddb_mci_cmd_link_raw(mci->base->link, &cmd, 1, res, 1);
 }
 
 int ddb_mci_get_snr(struct neumo_dvb_frontend *fe)
@@ -242,7 +230,7 @@ int ddb_mci_get_snr(struct neumo_dvb_frontend *fe)
 	p->cnr.len = 1;
 	p->cnr.stat[0].scale = FE_SCALE_DECIBEL;
 	p->cnr.stat[0].svalue =
-		(s64) mci->signal_info.dvbs2_signal_info.signal_to_noise * 10;
+		(s64) mci->signal_info.common_signal_info.signal_to_noise * 10;
 	return 0;
 }
 
@@ -252,7 +240,7 @@ int ddb_mci_get_strength(struct neumo_dvb_frontend *fe)
 	struct neumo_dtv_frontend_properties *p = &fe->dtv_property_cache;
 	s32 str;
 
-	str = mci->signal_info.dvbs2_signal_info.channel_power * 10;
+	str = mci->signal_info.common_signal_info.channel_power * 10;
 	p->strength.len = 1;
 	p->strength.stat[0].scale = FE_SCALE_DECIBEL;
 	p->strength.stat[0].svalue = str;
@@ -261,14 +249,19 @@ int ddb_mci_get_strength(struct neumo_dvb_frontend *fe)
 
 int ddb_mci_get_info(struct mci *mci)
 {
-	int stat;
-	struct mci_command cmd;
+	memset(&mci->cmd, 0, sizeof(struct mci_command));
+	mci->cmd.command = MCI_CMD_GETSIGNALINFO;
+	mci->cmd.demod = mci->demod;
+	return ddb_mci_cmd(mci, &mci->cmd, &mci->signal_info);
+}
 
-	memset(&cmd, 0, sizeof(cmd));
-	cmd.command = MCI_CMD_GETSIGNALINFO;
-	cmd.demod = mci->demod;
-	stat = ddb_mci_cmd(mci, &cmd, &mci->signal_info);
-	return stat;
+static int ddb_mci_get_l1_info(struct mci *mci, u32 select)
+{
+	memset(&mci->cmd, 0, sizeof(struct mci_command));
+	mci->cmd.command = MX_CMD_GET_L1INFO;
+	mci->cmd.demod = mci->demod;
+	mci->cmd.get_l1_info.select = select;
+	return ddb_mci_cmd(mci, &mci->cmd, &mci->l1_info);
 }
 
 /****************************************************************************/
@@ -296,6 +289,50 @@ void ddb_mci_proc_info(struct mci *mci, struct neumo_dtv_frontend_properties *p)
 		FEC_3_4, FEC_4_5, FEC_5_6, FEC_8_9,
 		FEC_9_10, FEC_NONE, FEC_NONE, FEC_NONE,
 	};
+	const enum fe_modulation modcod2modx[0x40] = {
+		/* 0x80 */
+		0, 0, QPSK, QPSK,
+		QPSK, APSK_8_L, APSK_8_L, PSK_8, 
+		PSK_8, PSK_8, APSK_16_L, APSK_16_L,
+		APSK_16_L, APSK_16, APSK_16, APSK_16_L,
+		/* 0xa0 */
+		APSK_16, APSK_16, APSK_16_L, APSK_16,
+		APSK_16, APSK_16, APSK_16, APSK_32_L,
+		APSK_32, APSK_32, APSK_32, APSK_32,
+		APSK_64_L, APSK_64, APSK_64, APSK_64,
+		/* 0xc0 */
+		APSK_64, APSK_64, APSK_64, APSK_64,
+		APSK_128, APSK_128, APSK_256_L, APSK_256_L,
+		APSK_256_L, APSK_256, APSK_256_L, APSK_256,
+		QPSK, QPSK, QPSK, QPSK,
+		/* 0xe0 */
+		QPSK, QPSK, PSK_8, PSK_8,
+		PSK_8, PSK_8, APSK_16, APSK_16,
+		APSK_16, APSK_16, APSK_16, APSK_32,
+		APSK_32, 0, 0, 0
+	};
+	const enum fe_code_rate modcod2fecx[0x40] = {
+		/* 0x80 */
+		FEC_NONE, FEC_NONE, FEC_13_45, FEC_9_20,
+		FEC_11_20, FEC_5_9, FEC_26_45, FEC_23_36, 
+		FEC_25_36, FEC_13_18, FEC_1_2, FEC_8_15,
+		FEC_5_9, FEC_26_45, FEC_3_5, FEC_3_5,
+		/* 0xa0 */
+		FEC_28_45, FEC_23_36, FEC_2_3, FEC_25_36,
+		FEC_13_18, FEC_7_9, FEC_77_90, FEC_2_3,
+		FEC_NONE, FEC_32_45, FEC_11_15, FEC_7_9,
+		FEC_32_45, FEC_11_15, FEC_NONE, FEC_5_6,
+		/* 0xc0 */
+		FEC_NONE, FEC_4_5, FEC_NONE, FEC_5_6,
+		FEC_3_4, FEC_7_9, FEC_29_45, FEC_2_3,
+		FEC_31_45, FEC_32_45, FEC_11_15, FEC_3_4,
+		FEC_11_45, FEC_4_15, FEC_14_45, FEC_7_15,
+		/* 0xe0 */
+		FEC_8_15, FEC_32_45, FEC_7_15, FEC_8_15,
+		FEC_26_45, FEC_32_45, FEC_7_15, FEC_8_15,
+		FEC_26_45, FEC_3_5, FEC_32_45, FEC_2_3,
+		FEC_32_45, 0, 0, 0
+	};
 	const enum fe_code_rate dvbs_fec_lut[8] = {
 		FEC_1_2, FEC_2_3, FEC_3_4, FEC_5_6,
 		FEC_7_8, FEC_7_8, FEC_NONE, FEC_NONE,
@@ -304,11 +341,30 @@ void ddb_mci_proc_info(struct mci *mci, struct neumo_dtv_frontend_properties *p)
 		ROLLOFF_35, ROLLOFF_25, ROLLOFF_20, ROLLOFF_10,
 		ROLLOFF_5, ROLLOFF_15, ROLLOFF_35, ROLLOFF_35
 	};
-
+	const enum fe_modulation dvbt_const[4] = {
+		QPSK, QAM_16, QAM_64, QAM_32
+	};
+	const enum fe_code_rate dvbt_coderate[8] = {
+		FEC_1_2, FEC_2_3, FEC_3_4, FEC_5_6,
+		FEC_7_8, FEC_NONE, FEC_NONE, FEC_NONE
+	};
+	const enum fe_transmit_mode dvbt_mode[4] = {
+		TRANSMISSION_MODE_2K, TRANSMISSION_MODE_8K,
+		TRANSMISSION_MODE_4K, TRANSMISSION_MODE_AUTO, 
+	};
+	const enum fe_modulation dvbt2_mod[8] = {
+		QPSK, QAM_16, QAM_64, QAM_256,
+		0, 0, 0, 0
+	};
+	const enum fe_code_rate dvbt2_cod[8] = {
+		FEC_1_2, FEC_3_5, FEC_2_3, FEC_3_4,
+		FEC_4_5, FEC_5_6, FEC_NONE, FEC_NONE
+	};
+	
 	p->frequency =
-		mci->signal_info.dvbs2_signal_info.frequency;
+		mci->signal_info.common_signal_info.frequency;
 	p->symbol_rate =
-		mci->signal_info.dvbs2_signal_info.symbol_rate;
+		mci->signal_info.common_signal_info.symbol_rate;
 	switch (p->delivery_system) {
 	case SYS_DVBS:
 	case SYS_DVBS2:
@@ -331,10 +387,9 @@ void ddb_mci_proc_info(struct mci *mci, struct neumo_dtv_frontend_properties *p)
 				ro_lut[mci->signal_info.dvbs2_signal_info.roll_off & 7];
 			p->pilot = (pls_code & 1) ? PILOT_ON : PILOT_OFF;
 			if (pls_code & 0x80) {
-				/* no suitable values defined in Linux DVB API yet */
-				/* modcod = (0x7f & pls_code) >> 1; */
-				p->fec_inner = FEC_NONE;
-				p->modulation = 0;
+				modcod = (0x7f & pls_code) >> 1;
+				p->fec_inner = modcod2fecx[modcod];
+				p->modulation = modcod2modx[modcod];
 				if (pls_code >= 250)
 					p->pilot = PILOT_ON;
 			} else {
@@ -356,8 +411,27 @@ void ddb_mci_proc_info(struct mci *mci, struct neumo_dtv_frontend_properties *p)
 			mci->signal_info.dvbc_signal_info.constellation + 1;
 		break;
 	case SYS_DVBT:
+		p->modulation =
+			dvbt_const[mci->signal_info.dvbt_signal_info.modulation1 >> 6];
+		p->code_rate_HP =
+			dvbt_coderate[mci->signal_info.dvbt_signal_info.modulation1 & 7];
+		p->code_rate_LP =
+			dvbt_coderate[mci->signal_info.dvbt_signal_info.modulation2 >> 5];
+		p->hierarchy =
+			(mci->signal_info.dvbt_signal_info.modulation1 >> 3) & 3;
+		p->guard_interval =
+			(mci->signal_info.dvbt_signal_info.modulation2 >> 3) & 3;
+		p->transmission_mode =
+			dvbt_mode[(mci->signal_info.dvbt_signal_info.modulation2 >> 1) & 3];
 		break;
 	case SYS_DVBT2:
+		ddb_mci_get_l1_info(mci, MX_L1INFO_SEL_PLPINFO);
+		if (mci->l1_info.dvbt2_plp_info.header.magic != 0x3254)
+			break;
+		p->modulation =
+			dvbt2_mod[mci->l1_info.dvbt2_plp_info.dvbt2_l1_post_plp.mod];
+		p->fec_inner =
+			dvbt2_cod[mci->l1_info.dvbt2_plp_info.dvbt2_l1_post_plp.cod];
 		break;
 	case SYS_DVBC2:
 		break;
@@ -371,38 +445,38 @@ void ddb_mci_proc_info(struct mci *mci, struct neumo_dtv_frontend_properties *p)
 	p->pre_bit_error.len = 1;
 	p->pre_bit_error.stat[0].scale = FE_SCALE_COUNTER;
 	p->pre_bit_error.stat[0].uvalue =
-		mci->signal_info.dvbs2_signal_info.ber_numerator;
+		mci->signal_info.common_signal_info.ber_numerator;
 
 	p->pre_bit_count.len = 1;
 	p->pre_bit_count.stat[0].scale = FE_SCALE_COUNTER;
 	p->pre_bit_count.stat[0].uvalue =
-		mci->signal_info.dvbs2_signal_info.ber_denominator;
+		mci->signal_info.common_signal_info.ber_denominator;
 
 	p->post_bit_error.len = 1;
 	p->post_bit_error.stat[0].scale = FE_SCALE_COUNTER;
 	p->post_bit_error.stat[0].uvalue =
-		mci->signal_info.dvbs2_signal_info.ber_numerator;
+		mci->signal_info.common_signal_info.ber_numerator;
 
 	p->post_bit_count.len = 1;
 	p->post_bit_count.stat[0].scale = FE_SCALE_COUNTER;
 	p->post_bit_count.stat[0].uvalue =
-		mci->signal_info.dvbs2_signal_info.ber_denominator;
+		mci->signal_info.common_signal_info.ber_denominator;
 
 	p->block_error.len = 1;
 	p->block_error.stat[0].scale = FE_SCALE_COUNTER;
 	p->block_error.stat[0].uvalue =
-		mci->signal_info.dvbs2_signal_info.packet_errors;
+		mci->signal_info.common_signal_info.packet_errors;
 	p->block_count.stat[0].scale = FE_SCALE_NOT_AVAILABLE;
 
 	p->cnr.len = 1;
 	p->cnr.stat[0].scale = FE_SCALE_DECIBEL;
 	p->cnr.stat[0].svalue = (s64)
-		mci->signal_info.dvbs2_signal_info.signal_to_noise * 10;
+		mci->signal_info.common_signal_info.signal_to_noise * 10;
 
 	p->strength.len = 1;
 	p->strength.stat[0].scale = FE_SCALE_DECIBEL;
 	p->strength.stat[0].svalue = (s64)
-		mci->signal_info.dvbs2_signal_info.channel_power * 10;
+		mci->signal_info.common_signal_info.channel_power * 10;
 }
 
 static struct mci_base *match_base(void *key)
@@ -415,8 +489,44 @@ static struct mci_base *match_base(void *key)
 	return NULL;
 }
 
+/* entry 2 should be DVB-S2X but it does not exist in API */
+
+static enum fe_delivery_system todelsys[16] = {
+	SYS_DVBS, SYS_DVBS2, SYS_UNDEFINED, SYS_DVBC_ANNEX_A,
+	SYS_DVBT, SYS_DVBT2, SYS_DVBC2, SYS_DVBC_ANNEX_B,
+#ifdef DD_ATSC3_ISDBS3
+	SYS_ISDBT, SYS_ISDBC, SYS_ISDBS, SYS_ISDBS3,
+	SYS_ATSC, SYS_ATSC3, SYS_UNDEFINED, SYS_UNDEFINED
+#else
+	SYS_ISDBT, SYS_ISDBC, SYS_ISDBS, SYS_UNDEFINED,
+	SYS_ATSC, SYS_UNDEFINED, SYS_UNDEFINED, SYS_UNDEFINED
+#endif
+};
+
+static void adjust_caps(struct mci *mci)
+{
+	int i, j;
+	u16 dels;
+
+	memset(&mci->cmd, 0, sizeof(struct mci_command));
+	mci->cmd.command = MCI_CMD_GET_CAPABILITIES;
+	if (ddb_mci_cmd(mci, &mci->cmd, &mci->result))
+		return;
+	if (mci->signal_info.status & 0x80)
+		return;
+	dels = mci->result.mx_capabilities.standards;
+	for (i = j = 0; j < MAX_DELSYS && i < 16; i++) {
+		if (dels & (1 << i))
+			if (todelsys[i] != SYS_UNDEFINED)
+				mci->fe.ops.delsys[j++] = todelsys[i];
+	}
+	if (j < MAX_DELSYS)
+		mci->fe.ops.delsys[j] = 0;
+}
+
 struct neumo_dvb_frontend *ddb_mci_attach(struct ddb_input *input,
-				    struct mci_cfg *cfg, int nr, int tuner)
+				    struct mci_cfg *cfg, int nr,
+				    int tuner, u8 flags)
 {
 	struct ddb_port *port = input->port;
 	struct ddb *dev = port->dev;
@@ -453,6 +563,8 @@ struct neumo_dvb_frontend *ddb_mci_attach(struct ddb_input *input,
 			cfg->base_init(base);
 	}
 	memcpy(&state->fe.ops, cfg->fe_ops, sizeof(struct neumo_dvb_frontend_ops));
+	if (flags & 1)
+	       adjust_caps(state);
 	state->fe.demodulator_priv = state;
 	state->nr = nr;
 	state->demod = nr;

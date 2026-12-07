@@ -27,7 +27,7 @@
 #include "ddbridge-ioctl.h"
 #include <media/neumo-dvb-net.h>
 
-struct workqueue_struct *ddb_wq;
+static struct workqueue_struct *ddb_wq;
 
 static DEFINE_MUTEX(redirect_lock); /* lock for redirect */
 
@@ -61,21 +61,9 @@ static int raw_stream;
 module_param(raw_stream, int, 0444);
 MODULE_PARM_DESC(raw_stream, "send data as raw stream to DVB layer");
 
-#if defined(__arm__) || defined(__aarch64__)
-static int alt_dma = 1;
-#else
-static int alt_dma;
-#endif
+static int alt_dma = 2;
 module_param(alt_dma, int, 0444);
 MODULE_PARM_DESC(alt_dma, "use alternative DMA buffer handling");
-
-#if defined(__arm__) || defined(__aarch64__)
-static int use_workqueue = 1;
-#else
-static int use_workqueue;
-#endif
-module_param(use_workqueue, int, 0444);
-MODULE_PARM_DESC(use_workqueue, "use workqueue instead of tasklet");
 
 static int no_init;
 module_param(no_init, int, 0444);
@@ -110,7 +98,7 @@ int ddb_dvb_usercopy(struct file *file,
 		     int (*func)(struct file *file,
 				 unsigned int cmd, void *arg))
 {
-	char    sbuf[128];
+	char    sbuf[128] =  {};
 	void    *mbuf = NULL;
 	void    *parg = NULL;
 	int     err  = -EINVAL;
@@ -138,21 +126,21 @@ int ddb_dvb_usercopy(struct file *file,
 		}
 
 		err = -EFAULT;
-		if (copy_from_user(parg, (void __user *)arg, _IOC_SIZE(cmd)))
+		if (copy_from_user(parg, (void __user *) arg, _IOC_SIZE(cmd)))
 			goto out;
 		break;
 	}
-
+	
 	/* call driver */
-	if ((err = func(file, cmd, parg)) == -ENOIOCTLCMD)
+        err = func(file, cmd, parg);
+	if (err == -ENOIOCTLCMD)
 		err = -ENOTTY;
 
 	if (err < 0)
 		goto out;
 
 	/*  Copy results into user buffer  */
-	switch (_IOC_DIR(cmd))
-	{
+	switch (_IOC_DIR(cmd)) {
 	case _IOC_READ:
 	case (_IOC_WRITE | _IOC_READ):
 		if (copy_to_user((void __user *)arg, parg, _IOC_SIZE(cmd)))
@@ -329,18 +317,23 @@ static void dma_free(struct pci_dev *pdev, struct ddb_dma *dma, int dir)
 		return;
 	for (i = 0; i < dma->num; i++) {
 		if (dma->vbuf[i]) {
-			if (alt_dma) {
+			if (alt_dma == 1) {
 				dma_unmap_single(&pdev->dev, dma->pbuf[i],
 						 dma->size,
 						 dir ? DMA_TO_DEVICE :
 						 DMA_BIDIRECTIONAL);
 				kfree(dma->vbuf[i]);
-			} else {
+			} else if (alt_dma == 2)
+				dma_free_noncoherent(&pdev->dev, dma->size,
+						     dma->vbuf[i],
+						     dma->pbuf[i],
+						     dir ? DMA_TO_DEVICE :
+						     DMA_BIDIRECTIONAL);
+			else
 				dma_free_coherent(&pdev->dev, dma->size,
 						  dma->vbuf[i],
 						  dma->pbuf[i]);
-			}
-			dma->vbuf[i] = 0;
+			dma->vbuf[i] = NULL;
 		}
 	}
 }
@@ -352,7 +345,7 @@ static int dma_alloc(struct pci_dev *pdev, struct ddb_dma *dma, int dir)
 	if (!dma)
 		return 0;
 	for (i = 0; i < dma->num; i++) {
-		if (alt_dma) {
+		if (alt_dma == 1) {
 #if (KERNEL_VERSION(4, 13, 0) > LINUX_VERSION_CODE)
 			dma->vbuf[i] = kzalloc(dma->size, __GFP_REPEAT);
 #else
@@ -367,19 +360,30 @@ static int dma_alloc(struct pci_dev *pdev, struct ddb_dma *dma, int dir)
 						      DMA_BIDIRECTIONAL);
 			if (dma_mapping_error(&pdev->dev, dma->pbuf[i])) {
 				kfree(dma->vbuf[i]);
-				dma->vbuf[i] = 0;
+				dma->vbuf[i] = NULL;
 				return -ENOMEM;
 			}
 		} else {
-			dma->vbuf[i] = dma_alloc_coherent(&pdev->dev,
-							  dma->size,
-							  &dma->pbuf[i],
-							  GFP_KERNEL | __GFP_ZERO);
+			if (alt_dma == 2)
+				dma->vbuf[i] = dma_alloc_noncoherent(
+					&pdev->dev,
+					dma->size,
+					&dma->pbuf[i],
+					dir ? DMA_TO_DEVICE :
+					DMA_BIDIRECTIONAL,
+					GFP_KERNEL | __GFP_ZERO);
+			else
+				dma->vbuf[i] = dma_alloc_coherent(
+					&pdev->dev,
+					dma->size,
+					&dma->pbuf[i],
+					GFP_KERNEL | __GFP_ZERO);
 			if (!dma->vbuf[i])
 				return -ENOMEM;
 		}
 		if (((uintptr_t) dma->vbuf[i] & 0xfff))
-			dev_err(&pdev->dev, "DMA memory at %px not aligned!\n", dma->vbuf[i]);
+			dev_err(&pdev->dev,
+				"DMA memory at %px not aligned!\n", dma->vbuf[i]);
 	}
 	return 0;
 }
@@ -905,7 +909,7 @@ static size_t ddb_input_read(struct ddb_input *input,
 /****************************************************************************/
 /****************************************************************************/
 
-static ssize_t ts_write(struct file *file, const char *buf,
+static ssize_t ts_write(struct file *file, const char __user *buf,
 			size_t count, loff_t *ppos)
 {
 	struct dvb_device *dvbdev = file->private_data;
@@ -966,23 +970,23 @@ static ssize_t ts_read(struct file *file, __user char *buf,
 	return (count && (left == count)) ? -EAGAIN : (count - left);
 }
 
-static unsigned int ts_poll(struct file *file, poll_table *wait)
+static __poll_t ts_poll(struct file *file, poll_table *wait)
 {
 	struct dvb_device *dvbdev = file->private_data;
 	struct ddb_output *output = dvbdev->priv;
 	struct ddb_input *input = output->port->input[0];
 
-	unsigned int mask = 0;
+	__poll_t mask = 0;
 
 	if (input && input->dma) {
 		poll_wait(file, &input->dma->wq, wait);
 		if (ddb_input_avail(input) >= 188)
-			mask |= POLLIN | POLLRDNORM;
+			mask |= EPOLLIN | EPOLLRDNORM;
 	}
 	if (output && output->dma) {
 		poll_wait(file, &output->dma->wq, wait);
 		if (ddb_output_free(output) >= 188)
-			mask |= POLLOUT | POLLWRNORM;
+			mask |= EPOLLOUT | EPOLLWRNORM;
 	}
 	return mask;
 }
@@ -1579,7 +1583,7 @@ static void dvb_input_detach(struct ddb_input *input)
 					      &dvb->mem_frontend);
 		fallthrough;
 	case 0x11:
-		neumo_dvb_dmxdev_release(&dvb->dmxdev);
+		neumo_dvb_dmxdev_release(&dvb->neumo_dmxdev);
 		fallthrough;
 	case 0x10:
 		neumo_dvb_dmx_release(&dvb->demux);
@@ -1594,7 +1598,7 @@ static int dvb_register_adapters(struct ddb *dev)
 {
 	int i, ret = 0, l = 0;
 	struct ddb_port *port;
-	struct dvb_adapter *adap = 0;
+	struct dvb_adapter *adap = NULL;
 
 	if (adapter_alloc == 4) {
 		for (i = 0; i < dev->port_num; i++) {
@@ -1732,9 +1736,9 @@ static int dvb_input_attach(struct ddb_input *input)
 		return ret;
 	dvb->attached = 0x10;
 
-	dvb->dmxdev.filternum = 256;
-	dvb->dmxdev.demux = &dvbdemux->dmx;
-	ret = neumo_dvb_dmxdev_init(&dvb->dmxdev, adap);
+	dvb->neumo_dmxdev.filternum = 256;
+	dvb->neumo_dmxdev.demux = &dvbdemux->dmx;
+	ret = neumo_dvb_dmxdev_init(&dvb->neumo_dmxdev, adap);
 	if (ret < 0)
 		return ret;
 	dvb->attached = 0x11;
@@ -1749,7 +1753,7 @@ static int dvb_input_attach(struct ddb_input *input)
 	dvb->attached = 0x12;
 
 #ifdef CONFIG_DVB_NET
-	ret = dvb_net_init(adap, &dvb->dvbnet, dvb->dmxdev.demux);
+	ret = dvb_net_init(adap, &dvb->dvbnet, dvb->neumo_dmxdev.demux);
 	if (ret < 0)
 		return ret;
 #endif
@@ -2035,7 +2039,6 @@ static int init_xo2_ci(struct ddb_port *port)
 	if (res < 0)
 		return res;
 
-	dev_info(dev->dev, "Port %d: version %u.%u\n", port->nr, data[0], data[1]);
 	if (data[0] > 1)  {
 		dev_info(dev->dev, "Port %d: invalid XO2 CI %02x\n",
 			 port->nr, data[0]);
@@ -2441,9 +2444,6 @@ static void input_write_dvb(struct ddb_input *input,
 							 dma2->vbuf[dma->cbuf],
 							 dma2->size / 188);
 		}
-		//if (alt_dma)
-		//	dma_sync_single_for_device(dev->dev, dma2->pbuf[dma->cbuf],
-		//				   dma2->size, DMA_FROM_DEVICE);
 		dma->cbuf = (dma->cbuf + 1) % dma2->num;
 		if (ack)
 			ddbwritel(dev, (dma->cbuf << 11),
@@ -2481,33 +2481,23 @@ static void input_work(struct work_struct *work)
 	spin_unlock_irq(&dma->lock);
 }
 
-static void input_tasklet(unsigned long data)
-{
-	struct ddb_dma *dma = (struct ddb_dma *)data;
-	unsigned long flags;
-
-	spin_lock_irqsave(&dma->lock, flags);
-	input_proc(dma);
-	spin_unlock_irqrestore(&dma->lock, flags);
-}
-
 static void input_handler(void *data)
 {
 	struct ddb_input *input = (struct ddb_input *) data;
 	struct ddb_dma *dma = input->dma;
 
-	/* If there is no input connected, input_tasklet() will
+	/* If there is no input connected, input_proc() will
 	 * just copy pointers and ACK. So, there is no need to go
-	 * through the tasklet scheduler.
+	 * through the workqueue scheduler.
 	 */
 	if (!input->redi) {
-		input_tasklet((unsigned long) dma);
-	} else {
-		if (use_workqueue)
-			queue_work(ddb_wq, &dma->work);
-		else
-			tasklet_schedule(&dma->tasklet);
-	}
+		unsigned long flags;
+
+		spin_lock_irqsave(&dma->lock, flags);
+		input_proc(dma);
+		spin_unlock_irqrestore(&dma->lock, flags);
+	} else
+		queue_work(ddb_wq, &dma->work);
 }
 
 static void output_handler(void *data)
@@ -2568,10 +2558,7 @@ static void ddb_dma_init(struct ddb_io *io, int nr, int out, int irq_nr)
 			dma->div = 1;
 		}
 	} else {
-		if (use_workqueue)
-			INIT_WORK(&dma->work, input_work);
-		else
-			tasklet_init(&dma->tasklet, input_tasklet, (unsigned long)dma);
+		INIT_WORK(&dma->work, input_work);
 		dma->regs = rm->idma->base + rm->idma->size * nr;
 		dma->bufregs = rm->idma_buf->base + rm->idma_buf->size * nr;
 		dma->num = dma_buf_num;
@@ -2769,21 +2756,12 @@ void ddb_ports_release(struct ddb *dev)
 
 	for (i = 0; i < dev->port_num; i++) {
 		port = &dev->port[i];
-		if (use_workqueue) {
-			if (port->input[0] && port->input[0]->dma)
-				cancel_work_sync(&port->input[0]->dma->work);
-			if (port->input[1] && port->input[1]->dma)
-				cancel_work_sync(&port->input[1]->dma->work);
-			//if (port->output && port->output->dma)
-			//	cancel_work_sync(&port->output->dma->work);
-		} else {
-			if (port->input[0] && port->input[0]->dma)
-				tasklet_kill(&port->input[0]->dma->tasklet);
-			if (port->input[1] && port->input[1]->dma)
-				tasklet_kill(&port->input[1]->dma->tasklet);
-			//if (port->output && port->output->dma)
-			//	tasklet_kill(&port->output->dma->tasklet);
-		}
+		if (port->input[0] && port->input[0]->dma)
+			cancel_work_sync(&port->input[0]->dma->work);
+		if (port->input[1] && port->input[1]->dma)
+			cancel_work_sync(&port->input[1]->dma->work);
+		//if (port->output && port->output->dma)
+		//	cancel_work_sync(&port->output->dma->work);
 	}
 }
 
@@ -2937,13 +2915,13 @@ irqreturn_t ddb_irq_handler_v2(int irq, void *dev_id)
 /****************************************************************************/
 /****************************************************************************/
 
-static ssize_t nsd_read(struct file *file, char *buf,
+static ssize_t nsd_read(struct file *file, __user char *buf,
 			size_t count, loff_t *ppos)
 {
 	return 0;
 }
 
-static unsigned int nsd_poll(struct file *file, poll_table *wait)
+static __poll_t nsd_poll(struct file *file, poll_table *wait)
 {
 	return 0;
 }
@@ -2971,7 +2949,7 @@ static struct ddb_input *plugtoinput(struct ddb *dev, u8 plug)
 			j += 2;
 		}
 	}
-	return 0;
+	return NULL;
 }
 
 static int nsd_do_ioctl(struct file *file, unsigned int cmd, void *parg)
@@ -3026,6 +3004,7 @@ static int nsd_do_ioctl(struct file *file, unsigned int cmd, void *parg)
 	{
 		struct dvb_nsd_ts *ts = parg;
 		u32 ctrl = ddbreadl(dev, TS_CAPTURE_CONTROL);
+		u32 len;
 
 		if (ctrl & 1)
 			return -EBUSY;
@@ -3033,8 +3012,11 @@ static int nsd_do_ioctl(struct file *file, unsigned int cmd, void *parg)
 			return -EAGAIN;
 		ddbcpyfrom(dev, dev->tsbuf, TS_CAPTURE_MEMORY,
 			   TS_CAPTURE_LEN);
-		ts->len = ddbreadl(dev, TS_CAPTURE_RECEIVED) & 0x1fff;
-		if (copy_to_user(ts->ts, dev->tsbuf, ts->len))
+		len = ddbreadl(dev, TS_CAPTURE_RECEIVED) & 0x1fff;
+		if (len > TS_CAPTURE_LEN)
+			len = TS_CAPTURE_LEN;
+		ts->len = len;
+		if (copy_to_user((void __user *) ts->ts, dev->tsbuf, len))
 			return -EIO;
 		break;
 	}
@@ -3085,7 +3067,7 @@ static const struct file_operations nsd_fops = {
 };
 
 static struct dvb_device dvbdev_nsd = {
-	.priv    = 0,
+	.priv    = NULL,
 	.readers = 1,
 	.writers = 1,
 	.users   = 1,
@@ -3273,7 +3255,7 @@ static int ddb_open(struct inode *inode, struct file *file)
 static long ddb_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct ddb *dev = file->private_data;
-	void *parg = (void *)arg;
+	void __user *parg = (void __user *)arg;
 	int res;
 
 	switch (cmd) {
@@ -3288,19 +3270,23 @@ static long ddb_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			return -EINVAL;
 		if (fio.write_len + fio.read_len > 1028)
 			return -EINVAL;
-		if (fio.link > 3)
-			return -EINVAL;
+		if (fio.link) {
+			if (!dev->link[0].info->regmap->gtl)
+				return -EINVAL;
+			if (fio.link > dev->link[0].info->regmap->gtl->num)
+				return -EINVAL;
+		}
 
 		wbuf = &dev->iobuf[0];
 		rbuf = wbuf + fio.write_len;
 
-		if (copy_from_user(wbuf, fio.write_buf, fio.write_len))
+		if (copy_from_user(wbuf, (void __user *) fio.write_buf, fio.write_len))
 			return -EFAULT;
 		res = flashio(dev, fio.link, wbuf,
 			      fio.write_len, rbuf, fio.read_len);
 		if (res)
 			return res;
-		if (copy_to_user(fio.read_buf, rbuf, fio.read_len))
+		if (copy_to_user((void __user *) fio.read_buf, rbuf, fio.read_len))
 			return -EFAULT;
 		break;
 	}
@@ -3393,7 +3379,7 @@ static long ddb_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		    mem.len > 1024)
 			return -EINVAL;
 		ddbcpyfrom(dev, buf, mem.off, mem.len);
-		if (copy_to_user(mem.buf, buf, mem.len))
+		if (copy_to_user((void __user *) mem.buf, buf, mem.len))
 			return -EFAULT;
 		break;
 	}
@@ -3407,7 +3393,7 @@ static long ddb_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		if ((((mem.len + mem.off) & 0xfffffff) > dev->regs_len) ||
 		    mem.len > 1024)
 			return -EINVAL;
-		if (copy_from_user(buf, mem.buf, mem.len))
+		if (copy_from_user(buf, (void __user *) mem.buf, mem.len))
 			return -EFAULT;
 		ddbcpyto(dev, mem.off, buf, mem.len);
 		break;
@@ -3420,19 +3406,19 @@ static long ddb_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
 		if (copy_from_user(&i2c, parg, sizeof(i2c)))
 			return -EFAULT;
-		if (i2c.bus > dev->i2c_num)
+		if (i2c.bus >= dev->i2c_num)
 			return -EINVAL;
-		if (i2c.mlen + i2c.hlen > 512)
+		if (i2c.hlen > 512 || i2c.mlen > 512 - i2c.hlen)
 			return -EINVAL;
 
 		adap = &dev->i2c[i2c.bus].adap;
 		mbuf = hbuf + i2c.hlen;
 
-		if (copy_from_user(hbuf, i2c.hdr, i2c.hlen))
+		if (copy_from_user(hbuf, (void __user *) i2c.hdr, i2c.hlen))
 			return -EFAULT;
 		if (i2c_io(adap, i2c.adr, hbuf, i2c.hlen, mbuf, i2c.mlen) < 0)
 			return -EIO;
-		if (copy_to_user(i2c.msg, mbuf, i2c.mlen))
+		if (copy_to_user((void __user *) i2c.msg, mbuf, i2c.mlen))
 			return -EFAULT;
 		break;
 	}
@@ -3444,15 +3430,15 @@ static long ddb_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
 		if (copy_from_user(&i2c, parg, sizeof(i2c)))
 			return -EFAULT;
-		if (i2c.bus > dev->i2c_num)
+		if (i2c.bus >= dev->i2c_num)
 			return -EINVAL;
-		if (i2c.mlen + i2c.hlen > 250)
+		if (i2c.hlen > 250 || i2c.mlen > 250 - i2c.hlen)
 			return -EINVAL;
 
 		adap = &dev->i2c[i2c.bus].adap;
-		if (copy_from_user(buf, i2c.hdr, i2c.hlen))
+		if (copy_from_user(buf, (void __user *) i2c.hdr, i2c.hlen))
 			return -EFAULT;
-		if (copy_from_user(buf + i2c.hlen, i2c.msg, i2c.mlen))
+		if (copy_from_user(buf + i2c.hlen, (void __user *) i2c.msg, i2c.mlen))
 			return -EFAULT;
 		if (i2c_write(adap, i2c.adr, buf, i2c.hlen + i2c.mlen) < 0)
 			return -EIO;
@@ -3489,7 +3475,7 @@ static const struct file_operations ddb_fops = {
 #if (KERNEL_VERSION(3, 4, 0) > LINUX_VERSION_CODE)
 static char *ddb_devnode(struct device *device, mode_t *mode)
 #else
-#if (KERNEL_VERSION(6, 2, 0) > LINUX_VERSION_CODE)
+#ifndef DDDVB_HAS_CONST_DEVICE_CB
 static char *ddb_devnode(struct device *device, umode_t *mode)
 #else
 static char *ddb_devnode(const struct device *device, umode_t *mode)
@@ -3623,7 +3609,13 @@ static ssize_t temp_show(struct device *device,
 		temp = 0xffff & ddblreadl(link, TEMPMON_SENSOR0);
 		temp = (temp * 1000) >> 8;
 
-		return sprintf(buf, "%d\n", temp);
+		temp2 = 0xffff & ddblreadl(link, TEMPMON_SENSOR1);
+		temp2 = (temp2 * 1000) >> 8;
+
+		temp3 = 0xffff & ddblreadl(link, TEMPMON_SENSOR2);
+		temp3 = (temp3 * 1000) >> 8;
+
+		return sprintf(buf, "%d %d %d\n", temp, temp2, temp3);
 	}
 	if (!link->info->temp_num)
 		return sprintf(buf, "no sensor\n");
@@ -3779,14 +3771,35 @@ static ssize_t snr_store(struct device *device, struct device_attribute *attr,
 	return count;
 }
 
+static int ddb_mci_get_serial(struct ddb_link *link, char *serial)
+{
+	struct ddb_mci_msg msg = { .cmd = { .command = MCI_CMD_GET_SERIALNUMBER }};
+
+	if (!link || !link->mci_ok)
+		return -1;
+	if (ddb_mci_cmd_link(link, &msg.cmd, &msg.res) < 0)
+		return -1;
+	memcpy(serial, msg.res.get_license.serial_number, 16);
+	return 0;
+}
+
 static ssize_t bsnr_show(struct device *device,
 			 struct device_attribute *attr, char *buf)
 {
 	struct ddb *dev = dev_get_drvdata(device);
+	struct ddb_port *port = &dev->port[0];
 	char snr[16];
 
-	ddbridge_flashread(dev, 0, snr, 0x10, 15);
-	snr[15] = 0; /* in case it is not terminated on EEPROM */
+	switch (port->type) {
+	case DDB_TUNER_MCI ... DDB_TUNER_MCI_M8E:
+		if (!ddb_mci_get_serial(&dev->link[0], snr))
+			break;
+		fallthrough;
+	default:
+		ddbridge_flashread(dev, 0, snr, 0x10, 15);
+		snr[15] = 0; /* in case it is not terminated on EEPROM */
+		break;
+	}
 	return sprintf(buf, "%s\n", snr);
 }
 
@@ -3965,6 +3978,18 @@ static ssize_t devid_show(struct device *device,
 	return sprintf(buf, "%08x\n", dev->link[num].ids.devid);
 }
 
+static ssize_t name_show(struct device *device,
+			 struct device_attribute *attr, char *buf)
+{
+	int num = attr->attr.name[4] - 0x30;
+	struct ddb *dev = dev_get_drvdata(device);
+
+	if (dev->link[num].info)
+		return sprintf(buf, "%s\n", dev->link[num].info->name);
+	else
+		return sprintf(buf, "NONE\n");
+}
+
 static ssize_t fmode_store(struct device *device, struct device_attribute *attr,
 			   const char *buf, size_t count)
 {
@@ -4002,6 +4027,10 @@ static struct device_attribute ddb_attrs[] = {
 	__ATTR_MRO(devid1, devid_show),
 	__ATTR_MRO(devid2, devid_show),
 	__ATTR_MRO(devid3, devid_show),
+	__ATTR_MRO(name0, name_show),
+	__ATTR_MRO(name1, name_show),
+	__ATTR_MRO(name2, name_show),
+	__ATTR_MRO(name3, name_show),
 	__ATTR_RO(hwid),
 	__ATTR_RO(regmap),
 	__ATTR(redirect, 0664, redirect_show, redirect_store),
@@ -4070,7 +4099,7 @@ static struct device_attribute ddb_attrs_fanspeed[] = {
 
 static struct class ddb_class = {
 	.name		= "ddbridge",
-#if (KERNEL_VERSION(6, 4, 0) > LINUX_VERSION_CODE)
+#ifndef DDDVB_HAS_CLASS_CREATE_V2
 	.owner          = THIS_MODULE,
 #endif
 	.devnode        = ddb_devnode,
@@ -4105,7 +4134,7 @@ static void ddb_device_attrs_del(struct ddb *dev)
 		if (dev->link[i].info &&
 		    dev->link[i].info->temp_num)
 			device_remove_file(dev->ddb_dev, &ddb_attrs_temp[i]);
-	for (i = 0; i < dev->link[0].info->port_num; i++)
+	for (i = 0; (i < dev->link[0].info->port_num) && (i < 10); i++)
 		device_remove_file(dev->ddb_dev, &ddb_attrs_mod[i]);
 	for (i = 0; i < dev->link[0].info->fan_num; i++)
 		device_remove_file(dev->ddb_dev, &ddb_attrs_fan[i]);
@@ -4270,6 +4299,11 @@ static int ddb_gtl_init_link(struct ddb *dev, u32 l)
 		}
 	}
 	id = ddbreadl(dev, DDB_LINK_TAG(l) | 8);
+	if (!id) {
+		dev_info(dev->dev, "GT link ID 0. Reading again.");
+		msleep(200);
+		id = ddbreadl(dev, DDB_LINK_TAG(l) | 8);
+	}
 	subid = ddbreadl(dev, DDB_LINK_TAG(l) | 12);
 	link->info = get_ddb_info(id & 0xffff, id >> 16,
 				  subid & 0xffff, subid >> 16);

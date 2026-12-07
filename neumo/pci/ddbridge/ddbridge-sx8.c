@@ -126,8 +126,6 @@ static int ddb_mci_tsconfig(struct mci *state, u32 config)
 {
 	struct ddb_link *link = state->base->link;
 
-	if (link->ids.device != 0x0009  && link->ids.device != 0x000b)
-		return -EINVAL;
 	ddblwritel(link, config, SX8_TSCONFIG);
 	return 0;
 }
@@ -374,16 +372,14 @@ unlock:
 		cmd.demod = state->mci.demod;
 		cmd.output = p->stream_id & 0x0f;
 		ddb_mci_cmd(&state->mci, &cmd, NULL);
-		ddb_mci_tsconfig(&state->mci, ts_config);
 	}
+	ddb_mci_tsconfig(&state->mci, ts_config);
 	if (p->stream_id != NO_STREAM_ID_FILTER && !(p->stream_id & 0xf0000000))
 		flags |= 0x80;
-	//printk("bw %u\n", p->bandwidth_hz);
 	if (p->bandwidth_hz && (p->bandwidth_hz < 20000)) {
 		flags |= 0x40;
 		/* +/- range, so multiply bandwidth_hz (actually in kHz) by 500 */
 		cmd.dvbs2_search.frequency_range = p->bandwidth_hz * 500;
-		//printk("range %u\n", cmd.dvbs2_search.frequency_range);
 	}
 	cmd.command = MCI_CMD_SEARCH_DVBS;
 	cmd.dvbs2_search.flags = flags;
@@ -474,7 +470,6 @@ unlock:
 
 static int set_lna(struct neumo_dvb_frontend *fe)
 {
-	printk("set_lna\n");
 	return 0;
 }
 
@@ -645,5 +640,5 @@ struct neumo_dvb_frontend *ddb_sx8_attach(struct ddb_input *input, int nr, int t
 				    int (**fn_set_input)(struct neumo_dvb_frontend *fe, int input))
 {
 	*fn_set_input = set_input;
-	return ddb_mci_attach(input, &ddb_max_sx8_cfg, nr, tuner);
+	return ddb_mci_attach(input, &ddb_max_sx8_cfg, nr, tuner, 0);
 }

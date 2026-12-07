@@ -50,20 +50,70 @@ static int stop(struct neumo_dvb_frontend *fe)
 	if (!state->started)
 		return -1;
 	state->started = 0;
-	state->t2_signalling_valid = 0;
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.command = MCI_CMD_STOP;
 	cmd.demod = state->mci.demod;
 	ddb_mci_cmd(&state->mci, &cmd, NULL);
+	state->t2_signalling_valid = 0;
+	state->iq_constellation_point = 0;
+	state->iq_constellation_point_max = 0;
+	state->iq_constellation_tap = 0;
 	return 0;
 }
+
+static int search_atsc(struct neumo_dvb_frontend *fe)
+{
+	struct m4 *state = fe->demodulator_priv;
+	struct neumo_dtv_frontend_properties *p = &fe->dtv_property_cache;
+	struct mci_command cmd = {
+		.command = MCI_CMD_SEARCH_ATSC,
+		.tuner = state->mci.tuner,
+		.demod = state->mci.demod,
+		.output = state->mci.nr,
+		.atsc_search.flags = 0,
+		.atsc_search.frequency = p->frequency,
+	};
+	return ddb_mci_cmd(&state->mci, &cmd, NULL);
+}
+
+#ifdef DD_ATSC3_ISDBS3
+static int search_atsc3(struct neumo_dvb_frontend *fe)
+{
+	struct m4 *state = fe->demodulator_priv;
+	struct neumo_dtv_frontend_properties *p = &fe->dtv_property_cache;
+	struct mci_command cmd = {
+		.command = MCI_CMD_SEARCH_ATSC3,
+		.tuner = state->mci.tuner,
+		.demod = state->mci.demod,
+		.output = state->mci.nr,
+	};
+	u32 id = p->stream_id, ts_mode = 0;
+
+	cmd.atsc3_search.frequency = p->frequency;
+	if (p->bandwidth_hz <= 6000000)
+		cmd.atsc3_search.bandwidth = MCI_BANDWIDTH_6MHZ;
+	else if (p->bandwidth_hz <= 7000000)
+		cmd.atsc3_search.bandwidth = MCI_BANDWIDTH_7MHZ;
+	else
+		cmd.atsc3_search.bandwidth = MCI_BANDWIDTH_8MHZ;
+	if (id == NO_STREAM_ID_FILTER)
+		id = 0;
+	cmd.atsc3_search.plp[0] = id & 0xbf;
+	cmd.atsc3_search.plp[1] = (id >> 8) & 0xbf;
+	cmd.atsc3_search.plp[2] = (id >> 16) & 0xbf;
+	cmd.atsc3_search.plp[3] = (id >> 24) & 0xbf;
+	ts_mode = (id & 0x40000000) ? 2 : 3;
+	cmd.output |= ts_mode << 5;
+	state->mci.input->con = (ts_mode ? 1 : 0);
+	return ddb_mci_cmd(&state->mci, &cmd, NULL);
+}
+#endif
 
 static int search_s2(struct neumo_dvb_frontend *fe)
 {
 	struct m4 *state = fe->demodulator_priv;
 	struct neumo_dtv_frontend_properties *p = &fe->dtv_property_cache;
 	struct mci_command cmd;
-	int stat;
 
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.command = MCI_CMD_SEARCH_DVBS;
@@ -80,10 +130,7 @@ static int search_s2(struct neumo_dvb_frontend *fe)
 	cmd.demod = state->mci.demod;
 	cmd.output = state->mci.nr;
 
-	stat = ddb_mci_cmd(&state->mci, &cmd, NULL);
-	if (stat)
-		stop(fe);
-	return stat;
+	return ddb_mci_cmd(&state->mci, &cmd, NULL);
 }
 
 static int search_c(struct neumo_dvb_frontend *fe)
@@ -91,7 +138,6 @@ static int search_c(struct neumo_dvb_frontend *fe)
 	struct m4 *state = fe->demodulator_priv;
 	struct neumo_dtv_frontend_properties *p = &fe->dtv_property_cache;
 	struct mci_command cmd;
-	int stat;
 
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.command = MCI_CMD_SEARCH_DVBC;
@@ -107,10 +153,7 @@ static int search_c(struct neumo_dvb_frontend *fe)
 	cmd.demod = state->mci.demod;
 	cmd.output = state->mci.nr;
 
-	stat = ddb_mci_cmd(&state->mci, &cmd, NULL);
-	if (stat)
-		stop(fe);
-	return stat;
+	return ddb_mci_cmd(&state->mci, &cmd, NULL);
 }
 
 static int search_t(struct neumo_dvb_frontend *fe)
@@ -118,7 +161,6 @@ static int search_t(struct neumo_dvb_frontend *fe)
 	struct m4 *state = fe->demodulator_priv;
 	struct neumo_dtv_frontend_properties *p = &fe->dtv_property_cache;
 	struct mci_command cmd;
-	int stat;
 
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.command = MCI_CMD_SEARCH_DVBT;
@@ -142,10 +184,7 @@ static int search_t(struct neumo_dvb_frontend *fe)
 	cmd.demod = state->mci.demod;
 	cmd.output = state->mci.nr;
 
-	stat = ddb_mci_cmd(&state->mci, &cmd, NULL);
-	if (stat)
-		stop(fe);
-	return stat;
+	return ddb_mci_cmd(&state->mci, &cmd, NULL);
 }
 
 static int search_isdbs(struct neumo_dvb_frontend *fe)
@@ -153,7 +192,6 @@ static int search_isdbs(struct neumo_dvb_frontend *fe)
 	struct m4 *state = fe->demodulator_priv;
 	struct neumo_dtv_frontend_properties *p = &fe->dtv_property_cache;
 	struct mci_command cmd;
-	int stat;
 
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.command = MCI_CMD_SEARCH_ISDBS;
@@ -163,14 +201,11 @@ static int search_isdbs(struct neumo_dvb_frontend *fe)
 		cmd.isdbs_search.tsid = p->stream_id;
 	}
 	cmd.isdbs_search.frequency = p->frequency * 1000;
-	cmd.tuner = state->mci.nr;
-	cmd.demod = state->mci.tuner;
+	cmd.tuner = state->mci.tuner;
+	cmd.demod = state->mci.demod;
 	cmd.output = state->mci.nr;
 
-	stat = ddb_mci_cmd(&state->mci, &cmd, NULL);
-	if (stat)
-		stop(fe);
-	return stat;
+	return ddb_mci_cmd(&state->mci, &cmd, NULL);
 }
 
 static int search_isdbc(struct neumo_dvb_frontend *fe)
@@ -178,7 +213,6 @@ static int search_isdbc(struct neumo_dvb_frontend *fe)
 	struct m4 *state = fe->demodulator_priv;
 	struct neumo_dtv_frontend_properties *p = &fe->dtv_property_cache;
 	struct mci_command cmd;
-	int stat;
 
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.command = MCI_CMD_SEARCH_ISDBC;
@@ -190,13 +224,11 @@ static int search_isdbc(struct neumo_dvb_frontend *fe)
 	}
 	cmd.isdbc_search.bandwidth = MCI_BANDWIDTH_6MHZ;
 	cmd.isdbc_search.frequency = p->frequency;
-	cmd.demod = state->mci.tuner;
+	cmd.tuner = state->mci.tuner;
+	cmd.demod = state->mci.demod;
 	cmd.output = state->mci.nr;
 
-	stat = ddb_mci_cmd(&state->mci, &cmd, NULL);
-	if (stat)
-		stop(fe);
-	return stat;
+	return ddb_mci_cmd(&state->mci, &cmd, NULL);
 }
 
 static int search_j83b(struct neumo_dvb_frontend *fe)
@@ -204,7 +236,6 @@ static int search_j83b(struct neumo_dvb_frontend *fe)
 	struct m4 *state = fe->demodulator_priv;
 	struct neumo_dtv_frontend_properties *p = &fe->dtv_property_cache;
 	struct mci_command cmd;
-	int stat;
 
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.command = MCI_CMD_SEARCH_J83B;
@@ -214,13 +245,11 @@ static int search_j83b(struct neumo_dvb_frontend *fe)
 	if (p->symbol_rate > 5500000)
 		cmd.j83b_search.bandwidth |= MCI_BANDWIDTH_EXTENSION;
 	cmd.j83b_search.frequency = p->frequency;
-	cmd.demod = state->mci.tuner;
+	cmd.tuner = state->mci.tuner;
+	cmd.demod = state->mci.demod;
 	cmd.output = state->mci.nr;
 
-	stat = ddb_mci_cmd(&state->mci, &cmd, NULL);
-	if (stat)
-		stop(fe);
-	return stat;
+	return ddb_mci_cmd(&state->mci, &cmd, NULL);
 }
 
 static int search_t2(struct neumo_dvb_frontend *fe)
@@ -228,12 +257,12 @@ static int search_t2(struct neumo_dvb_frontend *fe)
 	struct m4 *state = fe->demodulator_priv;
 	struct neumo_dtv_frontend_properties *p = &fe->dtv_property_cache;
 	struct mci_command cmd;
-	int stat;
 
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.command = MCI_CMD_SEARCH_DVBT2;
 	switch (p->bandwidth_hz) {
 	case 1700000:
+	case 1712000:
 		cmd.dvbt_search.bandwidth = MCI_BANDWIDTH_1_7MHZ;
 		break;
 	case 5000000:
@@ -260,10 +289,7 @@ static int search_t2(struct neumo_dvb_frontend *fe)
 	cmd.demod = state->mci.demod;
 	cmd.output = state->mci.nr;
 
-	stat = ddb_mci_cmd(&state->mci, &cmd, NULL);
-	if (stat)
-		stop(fe);
-	return stat;
+	return ddb_mci_cmd(&state->mci, &cmd, NULL);
 }
 
 static int search_c2(struct neumo_dvb_frontend *fe)
@@ -271,7 +297,6 @@ static int search_c2(struct neumo_dvb_frontend *fe)
 	struct m4 *state = fe->demodulator_priv;
 	struct neumo_dtv_frontend_properties *p = &fe->dtv_property_cache;
 	struct mci_command cmd;
-	int stat;
 
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.command = MCI_CMD_SEARCH_DVBC2;
@@ -293,10 +318,7 @@ static int search_c2(struct neumo_dvb_frontend *fe)
 	cmd.demod = state->mci.demod;
 	cmd.output = state->mci.nr;
 
-	stat = ddb_mci_cmd(&state->mci, &cmd, NULL);
-	if (stat)
-		stop(fe);
-	return stat;
+	return ddb_mci_cmd(&state->mci, &cmd, NULL);
 }
 
 static int search_isdbt(struct neumo_dvb_frontend *fe)
@@ -304,7 +326,6 @@ static int search_isdbt(struct neumo_dvb_frontend *fe)
 	struct m4 *state = fe->demodulator_priv;
 	struct neumo_dtv_frontend_properties *p = &fe->dtv_property_cache;
 	struct mci_command cmd;
-	int stat;
 
 	memset(&cmd, 0, sizeof(cmd));
 	cmd.command = MCI_CMD_SEARCH_ISDBT;
@@ -325,28 +346,37 @@ static int search_isdbt(struct neumo_dvb_frontend *fe)
 	cmd.demod = state->mci.demod;
 	cmd.output = state->mci.nr;
 
-	stat = ddb_mci_cmd(&state->mci, &cmd, NULL);
-	if (stat)
-		stop(fe);
-	return stat;
+	return ddb_mci_cmd(&state->mci, &cmd, NULL);
 }
 
+#ifdef AUTOMODE
+static u8 del2modetab[22] = {
+	0, 1, 1, 1, 2, 2, 2, 1,
+	1, 2, 1, 1, 1, 1, 1, 1,
+	1, 2, 1, 1, 1, 2,
+};
+#endif
 
 static int set_parameters(struct neumo_dvb_frontend *fe)
 {
 	struct m4 *state = fe->demodulator_priv;
+#ifdef AUTOMODE
+	struct ddb_link *link = state->mci.base->link;
+#endif
 	int res;
-	//struct neumo_dtv_frontend_properties *p = &fe->dtv_property_cache;
+	struct neumo_dtv_frontend_properties *p = &fe->dtv_property_cache;
+	enum fe_delivery_system ds = p->delivery_system;
 
 	stop(fe);
-
-	state->t2_signalling_valid = 0;
-	state->iq_constellation_point = 0;
-	state->iq_constellation_point_max = 0;
-
-	state->iq_constellation_tap = 0;
-	//printk("bw = %u\n", p->bandwidth_hz);
-	switch (fe->dtv_property_cache.delivery_system) {
+#ifdef AUTOMODE
+	if ((link->ids.device == 0x0014 ||
+	     link->ids.device == 0x0025) &&
+	    state->mci.demod == 0) {
+		u8 mode = (ds <= SYS_ISDBS3) ? del2modetab[ds] : 0;
+		ddb_mci_cmd_link_simple(link, MCI_CMD_SET_INPUT_CONFIG, 0xff, mode);
+	}
+#endif
+	switch (ds) {
 	case SYS_DVBS:
 	case SYS_DVBS2:
 		res = search_s2(fe);
@@ -377,22 +407,31 @@ static int set_parameters(struct neumo_dvb_frontend *fe)
 	case SYS_ISDBC:
 		res = search_isdbc(fe);
 		break;
+	case SYS_ATSC:
+		res = search_atsc(fe);
+		break;
+#ifdef DD_ATSC3_ISDBS3
+	case SYS_ATSC3:
+		res = search_atsc3(fe);
+		break;
+#endif
 	default:
 		return -EINVAL;
 	}
 	if (!res) {
 		state->started = 1;
 		state->first_time_lock = 1;
-	}
+	} else
+		stop(fe);
 	return res;
 }
 
 static int read_status(struct neumo_dvb_frontend *fe, enum fe_status *status)
 {
-	int stat;
 	struct m4 *state = fe->demodulator_priv;
 	struct mci_result res;
-
+	int stat;
+	
 	*status = 0x00;
 	if (!state->started)
 		return 0;
@@ -659,7 +698,7 @@ static struct mci_cfg *ddb_max_cfgs [] = {
 
 struct neumo_dvb_frontend *ddb_mx_attach(struct ddb_input *input, int nr, int tuner, int type)
 {
-	return ddb_mci_attach(input, ddb_max_cfgs[type & 3], nr, tuner);
+	return ddb_mci_attach(input, ddb_max_cfgs[type & 3], nr, tuner, (type & 4) >> 2);
 }
 
 EXPORT_SYMBOL(ddb_mx_attach);

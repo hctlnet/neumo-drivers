@@ -43,7 +43,7 @@
 #include <linux/platform_device.h>
 #include <linux/clk.h>
 #include <linux/spi/spi.h>
-#include <linux/gpio.h>
+//#include <linux/gpio.h>
 #include <linux/completion.h>
 
 #include <linux/types.h>
@@ -88,6 +88,8 @@
 #define DDB_MAX_OUTPUT 32
 #define DDB_MAX_LINK    4
 #define DDB_LINK_SHIFT 28
+#define DDB_ADDR_MASK  0x0fffffff
+#define DDB_LINK_MASK  0xf0000000
 
 #define DDB_LINK_TAG(_x) ((_x) << DDB_LINK_SHIFT)
 
@@ -196,7 +198,6 @@ struct ddb_dma {
 	u32                    bufval;
 
 	struct work_struct     work;
-	struct tasklet_struct  tasklet;
 	spinlock_t             lock; /* DMA lock */
 	wait_queue_head_t      wq;
 	int                    running;
@@ -216,7 +217,7 @@ struct ddb_dvb {
 	struct dvb_device     *dev;
 	struct neumo_dvb_frontend   *fe;
 	struct neumo_dvb_frontend   *fe2;
-	struct neumo_dmxdev          dmxdev;
+	struct neumo_dmxdev          neumo_dmxdev;
 	struct neumo_dvb_demux       demux;
 	struct dvb_net         dvbnet;
 	struct dvb_netstream   dvbns;
@@ -442,7 +443,7 @@ struct ddb {
 	u32                    has_ns;
 
 	struct ddb_link        link[DDB_MAX_LINK];
-	unsigned char         *regs;
+	unsigned char __iomem *regs;
 	u32                    regs_len;
 	u32                    port_num;
 	struct ddb_port        port[DDB_MAX_PORT];
@@ -530,7 +531,7 @@ struct DDMOD_FLASH {
 
 int ddbridge_flashread(struct ddb *dev, u32 link, u8 *buf, u32 addr, u32 len);
 
-#define DDBRIDGE_VERSION "0.9.41"
+#define DDBRIDGE_VERSION "0.9.42"
 
 /* linked function prototypes */
 
@@ -573,7 +574,7 @@ int ddb_lnb_init_fmode(struct ddb *dev, struct ddb_link *link, u32 fm);
 struct ddb_irq *ddb_irq_set(struct ddb *dev, u32 link, u32 nr,
 			    void (*handler)(void *), void *data);
 
-struct neumo_dvb_frontend *ddb_mci_attach(struct ddb_input *input, struct mci_cfg *cfg, int nr, int tuner);
+struct neumo_dvb_frontend *ddb_mci_attach(struct ddb_input *input, struct mci_cfg *cfg, int nr, int tuner, u8 flags);
 struct neumo_dvb_frontend *ddb_sx8_attach(struct ddb_input *input, int nr, int tuner,
 				    int (**fn_set_input)(struct neumo_dvb_frontend *fe, int input));
 struct neumo_dvb_frontend *ddb_mx_attach(struct ddb_input *input, int nr, int tuner, int type);

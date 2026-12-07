@@ -149,62 +149,6 @@ static const struct ddb_regset sdr_mci_buf = {
 };
 
 /****************************************************************************/
-
-static const struct ddb_regset octopro_input = {
-	.base = 0x400,
-	.num  = 0x14,
-	.size = 0x10,
-};
-
-static const struct ddb_regset octopro_output = {
-	.base = 0x600,
-	.num  = 0x0a,
-	.size = 0x10,
-};
-
-static const struct ddb_regset octopro_idma = {
-	.base = 0x800,
-	.num  = 0x40,
-	.size = 0x10,
-};
-
-static const struct ddb_regset octopro_idma_buf = {
-	.base = 0x4000,
-	.num  = 0x40,
-	.size = 0x100,
-};
-
-static const struct ddb_regset octopro_odma = {
-	.base = 0xc00,
-	.num  = 0x20,
-	.size = 0x10,
-};
-
-static const struct ddb_regset octopro_odma_buf = {
-	.base = 0x8000,
-	.num  = 0x20,
-	.size = 0x100,
-};
-
-static const struct ddb_regset octopro_i2c = {
-	.base = 0x200,
-	.num  = 0x0a,
-	.size = 0x20,
-};
-
-static const struct ddb_regset octopro_i2c_buf = {
-	.base = 0x2000,
-	.num  = 0x0a,
-	.size = 0x200,
-};
-
-static const struct ddb_regset octopro_gtl = {
-	.base = 0xe00,
-	.num  = 0x03,
-	.size = 0x40,
-};
-
-/****************************************************************************/
 /****************************************************************************/
 
 static const struct ddb_regset gtl_mini_input = {
@@ -266,38 +210,6 @@ static const struct ddb_regmap octopus_mci_map = {
 
 	.mci = &max_mci,
 	.mci_buf = &max_mci_buf,
-};
-
-static const struct ddb_regmap octopro_map = {
-	.irq_version = 2,
-	.irq_base_i2c = 32,
-	.irq_base_idma = 64,
-	.irq_base_odma = 128,
-	.irq_base_gtl = 8,
-	.i2c = &octopro_i2c,
-	.i2c_buf = &octopro_i2c_buf,
-	.idma = &octopro_idma,
-	.idma_buf = &octopro_idma_buf,
-	.odma = &octopro_odma,
-	.odma_buf = &octopro_odma_buf,
-	.input = &octopro_input,
-	.output = &octopro_output,
-	.gtl = &octopro_gtl,
-};
-
-static const struct ddb_regmap octopro_hdin_map = {
-	.irq_version = 2,
-	.irq_base_i2c = 32,
-	.irq_base_idma = 64,
-	.irq_base_odma = 128,
-	.i2c = &octopro_i2c,
-	.i2c_buf = &octopro_i2c_buf,
-	.idma = &octopro_idma,
-	.idma_buf = &octopro_idma_buf,
-	.odma = &octopro_odma,
-	.odma_buf = &octopro_odma_buf,
-	.input = &octopro_input,
-	.output = &octopro_output,
 };
 
 static const struct ddb_regmap octopus_mod_map = {
@@ -467,6 +379,24 @@ static const struct ddb_info ddb_ci = {
 	.regmap   = &octopus_map,
 	.port_num = 4,
 	.i2c_mask = 0x03,
+	.ci_mask  = 0x0c,
+};
+
+static const struct ddb_info ddb_ci_v5 = {
+	.type     = DDB_OCTOPUS_MCI,
+	.name     = "Digital Devices Octopus CI V5",
+	.regmap   = &octopus_mci_map,
+	.port_num = 4,
+	.i2c_mask = 0x00,
+	.ci_mask  = 0x0c,
+};
+
+static const struct ddb_info ddb_ci_u2 = {
+	.type     = DDB_OCTOPUS_MCI,
+	.name     = "Digital Devices Octopus CI U2",
+	.regmap   = &octopus_mci_map,
+	.port_num = 4,
+	.i2c_mask = 0x00,
 	.ci_mask  = 0x0c,
 };
 
@@ -720,6 +650,19 @@ static const struct ddb_info ddb_s2x_48 = {
 	.lnb_base = 0x400,
 };
 
+static const struct ddb_info ddb_s2x_48_v2 = {
+	.type     = DDB_OCTOPUS_MCI,
+	.name     = "Digital Devices MAX SX8 V2",
+	.regmap   = &octopus_mci_map,
+	.port_num = 4,
+	.i2c_mask = 0x00,
+	.tempmon_irq = 24,
+	.mci_ports = 4,
+	.mci_type = DDB_TUNER_MCI_SX8,
+	.temp_num = 1,
+	.lnb_base = 0x400,
+};
+
 static const struct ddb_info ddb_s2x_48_b = {
 	.type     = DDB_OCTOPUS_MCI,
 	.name     = "Digital Devices MAX SX8 Basic",
@@ -736,6 +679,19 @@ static const struct ddb_info ddb_s2x_48_b = {
 static const struct ddb_info ddb_m4 = {
 	.type     = DDB_OCTOPUS_MCI,
 	.name     = "Digital Devices MAX M4",
+	.regmap   = &octopus_mci_map,
+	.port_num = 2,
+	.i2c_mask = 0x00,
+	.tempmon_irq = 24,
+	.mci_ports = 2,
+	.mci_type = DDB_TUNER_MCI_M4,
+	.temp_num = 1,
+	.lnb_base = 0x400,
+};
+
+static const struct ddb_info ddb_m4_v2 = {
+	.type     = DDB_OCTOPUS_MCI,
+	.name     = "Digital Devices MAX M4 V2",
 	.regmap   = &octopus_mci_map,
 	.port_num = 2,
 	.i2c_mask = 0x00,
@@ -940,8 +896,12 @@ static const struct ddb_device_id ddb_device_ids[] = {
 	DDB_DEVID(0x0013, 0x0043, ddb_ci_s2_pro),
 	DDB_DEVID(0x0013, 0x0044, ddb_ci_s2_pro_a),
 	DDB_DEVID(0x0014, 0x0045, ddb_ci_m2),
+	DDB_DEVID(0x0015, 0x0046, ddb_ci_v5),
+	DDB_DEVID(0x0016, 0x0047, ddb_ci_u2),
 	DDB_DEVID(0x0020, 0x0012, ddb_gtl_mini),
+	DDB_DEVID(0x0021, 0x0051, ddb_m4_v2),
 	DDB_DEVID(0x0022, 0x0052, ddb_m8),
+	DDB_DEVID(0x0023, 0x0027, ddb_s2x_48_v2),
 	DDB_DEVID(0x0024, 0x0053, ddb_m8a),
 	DDB_DEVID(0x0025, 0x0054, ddb_m2),
 	DDB_DEVID(0x0026, 0x0055, ddb_m8e),

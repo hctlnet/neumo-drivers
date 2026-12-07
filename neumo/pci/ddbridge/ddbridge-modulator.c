@@ -201,7 +201,6 @@ static int mod_set_stream(struct ddb_output *output)
 	u32 stream = output->nr;
 	struct ddb_mod *mod = &dev->mod[output->nr];
 	struct ddb_link *link = &dev->link[0];
-	struct mci_result res;
 	u32 channel;
 	struct mci_command cmd = {
 		.mod_command = MOD_SETUP_STREAM,
@@ -234,7 +233,7 @@ static int mod_set_stream(struct ddb_output *output)
 	cmd.mod_channel = channel;
 	cmd.mod_setup_stream.symbol_rate = mod->symbolrate;
 	cmd.mod_setup_stream.qam.modulation = mod->modulation - 1;
-	return ddb_mci_cmd_link(link, &cmd, &res);
+	return ddb_mci_cmd_link(link, &cmd, NULL);
 }
 
 static int mod_set_symbolrate(struct ddb_mod *mod, u32 srate)
@@ -580,7 +579,6 @@ static int mod_set_power(struct ddb *dev)
 {
 	struct ddb_link *link = &dev->link[0];
 	struct mod_base *base = &dev->mod_base;
-	struct mci_result res;
 	struct mci_command cmd = {
 		.mod_command = MOD_SETUP_OUTPUT,
 		.mod_channel = 0,
@@ -596,7 +594,7 @@ static int mod_set_power(struct ddb *dev)
 		return -EFAULT;
 	cmd.mod_setup_output.channel_power =
 		8232 - base->attenuation * 1000 + base->gain * 12;
-	return ddb_mci_cmd_link(link, &cmd, &res);
+	return ddb_mci_cmd_link(link, &cmd, NULL);
 }
 
 static int mod_set_vga(struct ddb *dev, u32 gain)
@@ -1015,11 +1013,6 @@ static int mod_init_dac_input(struct ddb *dev)
 
 	Seek = 1;
 	for (Sample = 0; Sample < 32; Sample += 1) {
-		/* printk(" %2d: %d %2d %2d\n",
-		 * Sample, SeekTable[Sample], SetTable[Sample],
-		 * HldTable[Sample]);
-		 */
-
 		if (Sample1 == 0xFF && SeekTable[Sample] == 1 && Seek == 0)
 			Sample1 = Sample;
 		if (Sample1 != 0xFF && Sample2 == 0xFF &&
@@ -1219,12 +1212,6 @@ static int mod_set_iq(struct ddb *dev, u32 steps, u32 chan, u32 freq)
 	kfree(iqtab);
 	return 0;
 }
-
-u32 eqtab[] = {
-	0x0000FFDB, 0x00000121, 0x0000FF0A, 0x000003D7,
-	0x000001C4, 0x000005A5, 0x000009CC, 0x0000F50D,
-	0x00001B23, 0x0000EEB7, 0x00006A28
-};
 
 static void mod_set_channelsumshift(struct ddb *dev, u32 shift)
 {
@@ -1603,9 +1590,25 @@ static int mod3_set_frequency(struct ddb_mod *mod, u32 frequency)
 	return 0;
 }
 
+static int mod_set_ari(struct ddb_mod *mod, u32 rate)
+{
+	struct ddb *dev = mod->port->dev;
+	struct ddb_link *link = &dev->link[0];
+	u32 stream = mod->port->nr;
+	struct mci_command cmd = {
+		.mod_command = MOD_CLOCK_CORRECTION,
+		.mod_channel = stream,
+		.mod_stream = stream,
+		.params8[0] = MOD_CLOCK_COR_LEGACY_SET,
+		.params[1] = rate,
+	};
+	return ddb_mci_cmd_link(link, &cmd, NULL);
+}
+
 static int mod3_set_ari(struct ddb_mod *mod, u32 rate)
 {
-	ddbwritel(mod->port->dev, rate, SDR_CHANNEL_ARICW(mod->port->nr));
+	if (mod_set_ari(mod, rate))
+		ddbwritel(mod->port->dev, rate, SDR_CHANNEL_ARICW(mod->port->nr));
 	return 0;
 }
 
@@ -1850,8 +1853,7 @@ int ddbridge_mod_do_ioctl(struct file *file, unsigned int cmd, void *parg)
 	struct ddb *dev = output->port->dev;
 	struct ddb_mod *mod = &dev->mod[output->nr];
 	struct dtv_property *tvp = NULL;
-	struct dtv_properties *tvps =
-		(struct dtv_properties __user *) parg;
+	struct dtv_properties *tvps = parg;
 	int i, ret = 0;
 
 	if (dev->link[0].info->version >= 16 &&
@@ -1864,7 +1866,7 @@ int ddbridge_mod_do_ioctl(struct file *file, unsigned int cmd, void *parg)
 			ret = -EINVAL;
 			break;
 		}
-		tvp = memdup_user(tvps->props, tvps->num * sizeof(*tvp));
+		tvp = memdup_user((void __user *) tvps->props, tvps->num * sizeof(*tvp));
 		if (IS_ERR(tvp)) {
 			ret = PTR_ERR(tvp);
 			break;
@@ -1883,7 +1885,7 @@ int ddbridge_mod_do_ioctl(struct file *file, unsigned int cmd, void *parg)
 			ret = -EINVAL;
 			break;
 		}
-		tvp = memdup_user(tvps->props, tvps->num * sizeof(*tvp));
+		tvp = memdup_user((void __user *) tvps->props, tvps->num * sizeof(*tvp));
 		if (IS_ERR(tvp)) {
 			ret = PTR_ERR(tvp);
 			break;
@@ -1895,7 +1897,7 @@ int ddbridge_mod_do_ioctl(struct file *file, unsigned int cmd, void *parg)
 			(tvp + i)->result = ret;
 		}
 		if ((ret >= 0) &&
-		    copy_to_user((void __user *)tvps->props, tvp,
+		    copy_to_user((void __user *) tvps->props, tvp,
 				 tvps->num * sizeof(struct dtv_property)))
 			ret = -EFAULT;
 		kfree(tvp);
@@ -1949,8 +1951,7 @@ int ddbridge_mod_do_ioctl(struct file *file, unsigned int cmd, void *parg)
 	}
 	case IOCTL_DDB_MCI_CMD:
 	{
-		struct ddb_mci_msg *msg = 
-			(struct ddb_mci_msg __user *) parg;
+		struct ddb_mci_msg *msg = parg;
 		struct ddb_link *link;
 
 		if (dev->link[0].ids.revision != 1) {
@@ -1966,6 +1967,8 @@ int ddbridge_mod_do_ioctl(struct file *file, unsigned int cmd, void *parg)
 			ret = -EFAULT;
 			break;
 		}
+		if (msg->cmd.mod_stream == 0xff)
+			msg->cmd.mod_stream = output->nr;
 		ret = ddb_mci_cmd_link(link, &msg->cmd, &msg->res);
 		break;
 	}
