@@ -48,7 +48,7 @@ static int tbsci_i2c_write(struct tbsci_state *state,
 	u8 addr, u8* data, int len)
 {
 	int ret;
-	unsigned char buf[len + 1];
+	unsigned char buf[1 + 2]; /* the register, then at most two bytes (all callers) */
 
 	struct i2c_msg msg = { .addr = TBSCI_I2C_ADDR, .flags = 0,
 			.buf = &buf[0], .len = len + 1 };
@@ -61,6 +61,8 @@ static int tbsci_i2c_write(struct tbsci_state *state,
 	if (state->mode == 10)
 		msg.addr += 2;
 
+	if (len < 0 || len > sizeof(buf) - 1)
+		return -EINVAL;
 	memcpy(&buf[1], data, len);
 	buf[0] = addr;
 
