@@ -17,6 +17,9 @@
 
 #include "tbsecp3.h"
 #include <linux/etherdevice.h>
+#if __has_include(<linux/hex.h>)
+#include <linux/hex.h> /* mac_pton(); no longer through etherdevice.h since 7.x */
+#endif
 #define dprintk(fmt, arg...)																					\
 	printk(KERN_DEBUG pr_fmt("%s:%d " fmt), __func__, __LINE__, ##arg)
 
