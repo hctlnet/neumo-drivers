@@ -10713,10 +10713,36 @@ static void fe_stid135_isi_list_add(struct stv* state, u8 CurrentISI, int matype
 #endif
 }
 
+/* count the modcod of the PL header the demod read last */
+static fe_lla_error_t fe_stid135_modcod_sample(struct stv* state)
+{
+	struct fe_sat_modcod_struct_t* p_modcod_struct = &state->signal_info.modcod_list;
+	enum fe_sat_modcode	modcode = FE_SAT_MODCODE_MAX;
+	enum fe_sat_pilots		pilots;		/* pilots on,off only for DVB-S2			*/
+	enum fe_sat_frame		frame_length;	/* Found frame length only for DVB-S2			*/
+	fe_lla_error_t error = fe_stid135_get_mod_code(state, &modcode, &frame_length, &pilots);
+
+	if(modcode < 128) {
+		if (p_modcod_struct->count[modcode] ==0)
+			state_dprintk("new modcode: %d\n", modcode);
+		if (p_modcod_struct->count[modcode] == U16_MAX) {
+			/* the u16 count would wrap: halve all counts, which keeps their shares */
+			int k;
+			p_modcod_struct->totcount = 0;
+			for (k = 0; k < ARRAY_SIZE(p_modcod_struct->count); k++) {
+				p_modcod_struct->count[k] /= 2;
+				p_modcod_struct->totcount += p_modcod_struct->count[k];
+			}
+		}
+		p_modcod_struct->count[modcode]++;
+		p_modcod_struct->totcount++;
+	}
+	return error;
+}
+
 fe_lla_error_t fe_stid135_isi_and_modcod_scan(struct stv* state, bool scan_isi, bool scan_modcod)
 {
 	struct fe_sat_isi_struct_t* p_isi_struct = &state->signal_info.isi_list;
-	struct fe_sat_modcod_struct_t* p_modcod_struct = &state->signal_info.modcod_list;
 	enum fe_stid135_demod demod = state->nr+1;
 	int error = FE_LLA_NO_ERROR;
 	int error1 = FE_LLA_NO_ERROR;
@@ -10727,8 +10753,16 @@ fe_lla_error_t fe_stid135_isi_and_modcod_scan(struct stv* state, bool scan_isi, 
 	u8 isis[ISI_SCAN_SAMPLES];
 	int matypes[ISI_SCAN_SAMPLES], errors[ISI_SCAN_SAMPLES], nisi = 0;
 	//struct fe_stid135_internal_param *pParams = (struct fe_stid135_internal_param *)handle;
-	if(!state->mis_mode /*&& ! p_isi_struct->is_vcm*/)
-		return 0;
+	if(!state->mis_mode) {
+		/* a single stream: no ISIs, but the modcods of ACM/VCM (is_vcm from the MATYPE read on locking); the
+		 * test bus stays as it is */
+		if(scan_modcod && p_isi_struct->is_vcm && !state->chip->ip.handle_demod->Error)
+			for (i = 0; i < ISI_SCAN_SAMPLES; i++) {
+				error |= fe_stid135_modcod_sample(state);
+				state_chip_sleep(state, 10);
+			}
+		return error;
+	}
 	dprintk("isi_and_modcod scan; scan_isi=%d scan_modcod=%d/%d\n", scan_isi && state->mis_mode,
 					scan_modcod, scan_modcod && p_isi_struct->is_vcm);
 	if (state->chip->ip.handle_demod->Error) {
@@ -10750,27 +10784,8 @@ fe_lla_error_t fe_stid135_isi_and_modcod_scan(struct stv* state, bool scan_isi, 
 				matypes[nisi] = matype;
 				errors[nisi++] = error1;
 			}
-			if (scan_modcod && p_isi_struct->is_vcm) {
-				enum fe_sat_modcode	modcode;
-				enum fe_sat_pilots		pilots;		/* pilots on,off only for DVB-S2			*/
-				enum fe_sat_frame		frame_length;	/* Found frame length only for DVB-S2			*/
-				error |= fe_stid135_get_mod_code(state, &modcode, &frame_length, &pilots);
-				if(modcode < 128) {
-					if (p_modcod_struct->count[modcode] ==0)
-						state_dprintk("new modcode: %d\n", modcode);
-					if (p_modcod_struct->count[modcode] == U16_MAX) {
-						/* the u16 count would wrap: halve all counts, which keeps their shares */
-						int k;
-						p_modcod_struct->totcount = 0;
-						for (k = 0; k < ARRAY_SIZE(p_modcod_struct->count); k++) {
-							p_modcod_struct->count[k] /= 2;
-							p_modcod_struct->totcount += p_modcod_struct->count[k];
-						}
-					}
-					p_modcod_struct->count[modcode]++;
-				p_modcod_struct->totcount++;
-				}
-			}
+			if (scan_modcod && p_isi_struct->is_vcm)
+				error |= fe_stid135_modcod_sample(state);
 			state_chip_sleep(state, 10);
 		}
 		// Go back to previous value of test mode
