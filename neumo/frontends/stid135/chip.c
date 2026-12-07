@@ -637,9 +637,11 @@ STCHIP_Error_t  ChipSetRegisters(STCHIP_Info_t* hChip, u16 FirstReg, s32 NbRegs)
 
 					case STCHIP_MODE_SUBADR_16:
 						data[nbdata++]=(u8)(MSB(hChip->pRegMapImage[firstRegIndex].Addr));	/* 16 bits sub addresses */
+						fallthrough;
 					case STCHIP_MODE_SUBADR_8:
 					case STCHIP_MODE_NOSUBADR_RD:
 						data[nbdata++]=(u8)(LSB(hChip->pRegMapImage[firstRegIndex].Addr));	/* 8 bits sub addresses */
+						fallthrough;
 					case STCHIP_MODE_NOSUBADR:
 						for(i=0;i<NbRegs;i++)
 							/* FIXME: new for 32-bit access */
@@ -729,9 +731,11 @@ STCHIP_Error_t ChipGetRegisters(STCHIP_Info_t* hChip, u16 FirstReg, s32 NbRegs)
 									data[nbdata]  = (U8)(hChip->WrStart + STBUS_READ + STBUS_STREAM_INCR_1);
 								else data[nbdata] = (U8)(hChip->WrStart + STBUS_READ);
 								nbdata = (u8)(nbdata + 1);
+								fallthrough;
 
 							case STCHIP_MODE_SUBADR_16:
 								data[nbdata++]=(u8)(MSB(hChip->pRegMapImage[firstRegIndex].Addr));	/* for 16 bits sub addresses */
+								fallthrough;
 							case STCHIP_MODE_SUBADR_8:
 								data[nbdata++]=(u8)(LSB(hChip->pRegMapImage[firstRegIndex].Addr));	/* for 8 bits sub addresses	*/
 
@@ -745,6 +749,7 @@ STCHIP_Error_t ChipGetRegisters(STCHIP_Info_t* hChip, u16 FirstReg, s32 NbRegs)
 
 								if(hChip->Repeater && hChip->RepeaterHost && hChip->RepeaterFn)
 									hChip->RepeaterFn(hChip->RepeaterHost,FALSE);	/* Set repeater OFF */
+								fallthrough;
 
 							case STCHIP_MODE_NOSUBADR:
 							case STCHIP_MODE_NOSUBADR_RD:
