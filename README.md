@@ -1,3 +1,55 @@
+# This fork
+
+This is a fork of [deeptho/neumo-drivers](https://github.com/deeptho/neumo-drivers).
+Its `main` is the `deepthought` branch of the original up to commit a0322ce
+(10 September 2026), with fixes and additions on top that came up while
+[tvheadend-ng](https://github.com/hctlnet/tvheadend) was made to use what these
+drivers offer beyond the Linux DVB API. Everything after this section is the
+README of the original project.
+
+What `main` adds:
+
+- **DigitalDevices cards:** the ddbridge driver of
+  [dddvb](https://github.com/DigitalDevices/dddvb) 0.9.42 in this tree.
+- **stid135 (TBS 6909X, 6903X):**
+  - a stream that is no transport stream (GSE, generic continuous) is locked
+    and comes out as BBFrames; no lock is reported for a carrier without TS
+    sync, and no MATYPE or input streams from garbage;
+  - narrow carriers: the wait for the packet delineator follows the measured
+    symbol rate, and a search takes a second pass;
+  - the MATYPE is read once the packet delineator has a frame, and a MATYPE-2
+    that counts frames gives no list of input streams;
+  - a manual TS output speed for a transport stream in BBFrame mode, which
+    lost packets on transponders with full frames;
+  - PLS: `DTV_SCRAMBLING_SEQUENCE_INDEX`, gold code 0, the bounds of the PLS
+    search list;
+  - DiSEqC: the mini DiSEqC tone burst, Unicable commands while other demods
+    share the RF input, no endless waits for room in the TX FIFO;
+  - RF inputs: a slave left alone on its RF input becomes its master;
+  - the chip mutex is released while a demod waits (FFT, constellation, PLS
+    search), and chips, cards and demods are attached and torn down safely;
+  - `FE_AGC_LOCK`/`FE_AGC_UNLOCK` (a fixed RF AGC across the slices of a
+    Unicable blindscan), manual roll-off;
+  - sysfs: the register files for root only, with checked bounds and values;
+  - the lock fields and waits for the chip mutex are logged only when verbose.
+- **tbsecp3:** the I²C speed per card MAC (`i2c_speed_mac`), per board
+  (`i2c_speed_board`) or for all cards (`i2c_speed`); the I²C buses 4 to 7 on
+  the cards that use them; DMA (smaller buffers when the ring cannot be
+  allocated, a warning when it overruns, a restart on resume); the CI device;
+  the order of teardown on remove.
+- **dvb-core and the demux:** `FE_READ_STATUS` and the statistics are answered
+  without waiting for the frontend thread, so a program no longer stalls
+  while a search runs; setting properties asks a running search to stop; the
+  list lengths of `FE_GET_PROPERTY` and `DTV_PLS_SEARCH_LIST` are checked; the
+  raw hardware write ioctls need `CAP_SYS_ADMIN`; BBFrames of a stream that is
+  no transport stream are passed on as they are; feeds of a released demux are
+  not reused; a frontend has room for 16 delivery systems.
+- **si2183 blindscan:** spectrum acquisition with the RDA5816 tuner (TBS 5927).
+- **Build:** without warnings against Linux 6.18 and 7.3.
+
+It was tested with a TBS 6909X (stid135) and tvheadend-ng. The ddbridge
+driver of this tree builds, but was not tested with a card.
+
 # What is this?
 This repository contains the neumo drivers for TBS dvb cards.
 These drivers add support for advanced features such as spectrum acquisition, blindscan
