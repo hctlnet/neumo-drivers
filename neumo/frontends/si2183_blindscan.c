@@ -1155,6 +1155,26 @@ static int si2183_get_spectrum_scan_fft_one_band(struct neumo_dvb_frontend *fe, 
 	return idx;
 }
 
+/*
+ * The AGC outputs of the demodulator not driven, as after power-up: for the
+ * spectrum. With the AGC of a tune (si2183_set_sat_agc, which the next tune
+ * or band search sets again) the gain follows the power in each slice and
+ * the levels of the slices do not fit together: an empty slice came out
+ * 20 dB too high, as strong as one full of carriers
+ */
+static int si2183_release_sat_agc(struct i2c_client *client)
+{
+	struct si2183_cmd cmd;
+	int ret;
+
+	/* both AGCs "not used" */
+	si2183_cmd_str(&cmd, "\x8a\x11\x06\x06\x0\x0", 6, 3);
+	ret = si2183_cmd_execute(client, &cmd);
+	if (ret)
+		dprintk("error releasing the agc");
+	return ret;
+}
+
 int si2183_spectrum_start(struct neumo_dvb_frontend *fe,
 													struct dtv_fe_spectrum* s,
 													unsigned int *delay, enum fe_status *status)
@@ -1179,9 +1199,10 @@ int si2183_spectrum_start(struct neumo_dvb_frontend *fe,
 								 p->delivery_system == SYS_DVBS2 ||
 								 p->delivery_system == SYS_DSS);
 	int max_fft_size = 1024;
-	u32* temp_freq;
-	s32* temp_rf_level;
+	u32* temp_freq = NULL;
+	s32* temp_rf_level = NULL;
 	int num_samples;
+	int ret = 0;
 	vprintk("START=%d END=%d", start_frequency, end_frequency);
 	ss->spectrum_max_len = num_freq;
 	ss->spectrum_len = 0;
@@ -1194,20 +1215,26 @@ int si2183_spectrum_start(struct neumo_dvb_frontend *fe,
 	}
 
 
-	ss->freq = kzalloc(ss->spectrum_len * (sizeof(ss->freq[0])), GFP_KERNEL);
-	ss->spectrum = kzalloc(ss->spectrum_len * (sizeof(ss->spectrum[0])), GFP_KERNEL);
+	/* the buffers of the spectrum itself are those of si2183_spectrum_init
+	 * (which frees the ones of an earlier spectrum first) */
 	temp_freq = kzalloc(max_fft_size * (sizeof(temp_freq[0])), GFP_KERNEL);
 	temp_rf_level = kzalloc(max_fft_size * (sizeof(temp_rf_level[0])), GFP_KERNEL);
-	if (!temp_rf_level || !temp_freq || !ss->freq || !ss->spectrum) {
-		dprintk("ERROR spectrum_len=%d", ss->spectrum_len);
-		return -ENOMEM;
+	if (!temp_rf_level || !temp_freq) {
+		dprintk("ERROR no memory for the fft buffers");
+		ret = -ENOMEM;
+		goto _exit;
 	}
 
 	is_sat=true;
 
 
 	p->frequency = p->scan_start_frequency;
-	si2183_spectrum_init(fe, bs);
+	si2183_release_sat_agc(client);
+	ret = si2183_spectrum_init(fe, bs);
+	if (ret) {
+		dprintk("ERROR no memory for the spectrum");
+		goto _exit;
+	}
 	while (scan_status->buz == Si2183_SCAN_STATUS_RESPONSE_BUZ_BUSY) {
 		if ((count% 20==19) && (kthread_should_stop() || neumo_dvb_frontend_task_should_stop(fe))) {
 			goto _exit;
@@ -1363,8 +1390,10 @@ int si2183_spectrum_start(struct neumo_dvb_frontend *fe,
 	 }
 
  _exit:
+	 kfree(temp_freq);
+	 kfree(temp_rf_level);
 	 *status = FE_HAS_SIGNAL|FE_HAS_CARRIER|FE_HAS_VITERBI|FE_HAS_SYNC|FE_HAS_LOCK;
-	return 0;
+	return ret;
 
 }
 
