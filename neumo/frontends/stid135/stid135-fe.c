@@ -2289,7 +2289,7 @@ static int stid135_set_voltage(struct neumo_dvb_frontend* fe, enum fe_sec_voltag
 		int old_voltage;
 		bool voltage_was_on;
 		bool voltage_is_on = (voltage != SEC_VOLTAGE_OFF);
-		bool ends_command;
+		bool starts_command, ends_command;
 
 		card_lock(state); //DeepThought: maybe not needed (as it does not use stid135 chips)
 		/* test and set under the card lock: otherwise two demods sending unicable
@@ -2301,12 +2301,15 @@ static int stid135_set_voltage(struct neumo_dvb_frontend* fe, enum fe_sec_voltag
 			state_dprintk("Unicable command in progress; retry later");
 			return FE_UNICABLE_DISEQC_RETRY;
 		}
-		/* the demod which raised the voltage for its unicable command ends it, even
-		 * when other demods joined the rf_in meanwhile: skipped, rf_in->voltage would
-		 * stay at 18V and every later command of every demod would be refused */
+		/* a unicable command is sent at 18V and the cable rests at 13V, however many
+		 * demods share the rf_in: at 13V the LNB misses it as soon as another receiver
+		 * feeds the cable too. In unicable mode the voltage selects no band */
+		starts_command = rf_in->unicable_mode && voltage == SEC_VOLTAGE_18;
+		/* only the demod which raised the voltage ends the command: skipped, rf_in->voltage
+		 * would stay at 18V and every later command of every demod would be refused */
 		ends_command = rf_in->unicable_mode && old_voltage == SEC_VOLTAGE_18 &&
 			voltage == SEC_VOLTAGE_13 && rf_in->unicable_cmd_owner == state;
-		if(rf_in->reservation.use_count >1 && ! state->legacy_rf_in && !ends_command) {
+		if(rf_in->reservation.use_count >1 && ! state->legacy_rf_in && !starts_command && !ends_command) {
 			card_unlock(state);
 			state_dprintk("SKIPPING set_voltage voltage=%s on=%d/%d "
 										"tuner_use_count=%d rf_in_use_count=%d owner=%d\n", voltage_str(voltage),
