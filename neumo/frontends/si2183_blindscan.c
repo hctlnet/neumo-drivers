@@ -219,7 +219,7 @@ s32 si2183_signal_power_dbm(struct neumo_dvb_frontend *fe)
 
 	agc1 = cmd.args[1];
 	agc2 = cmd.args[2];
-	dprintk("AGC: %d %d", agc1, agc2);
+	vprintk("AGC: %d %d", agc1, agc2);
 	//The following works for tbs6504, but value depends on tuner/demod combination
 	return (280-6*(int)agc1 )*100;
 }
@@ -445,6 +445,22 @@ static int si2183_scan_abort(struct i2c_client *client)
 	return ret;
 }
 
+/* how long the chip may stay silent in its band search before the driver
+ * gives up (it took up to 21.3 s to find a carrier), and the same and the
+ * time in all for a blind tune */
+#define SI2183_SCAN_SILENCE_MS  60000
+#define SI2183_BLIND_SILENCE_MS 8000
+#define SI2183_BLIND_TUNE_MS    15000
+/* the chip only measures a carrier that lies in the scan range as a whole:
+ * the range of a blind tune starts this far (kHz) below the lowest centre
+ * frequency looked for, half the width of the widest carrier (45 MS/s) */
+#define SI2183_BLIND_CARRIER_HALF 30000
+/* the frequency the band search reports is an estimate: wide carriers were
+ * seen up to 10.4 MHz off (at 30 MS/s). Taken as half the symbol rate, in
+ * kHz, which is still less than half the spacing two carriers of that
+ * symbol rate can have */
+#define SI2183_BLIND_FREQ_ERROR(symbol_rate) ((symbol_rate) / 2000)
+
 #if 1
 static inline int fff(int freq) {
 	return freq + 9750000;
@@ -459,12 +475,15 @@ static inline int fff(int freq) {
 	init = 1: start the scan at the search range specified by the user
 	init = 0: start the scan just beyond the last found frequency
 */
-static int si2183_set_scan_limits(struct i2c_client *client,	struct neumo_dtv_frontend_properties *p)
+/* symbol rates in kS/s */
+#define SI2183_SCAN_SR_MIN_SEARCH   1000
+#define SI2183_SCAN_SR_MIN_SPECTRUM 100
+static int si2183_set_scan_limits(struct i2c_client *client,	struct neumo_dtv_frontend_properties *p,
+																	s32 sym_rate_min)
 {
 	int ret=0;
 	u16 scan_fmin= (((uint32_t)p->scan_start_frequency)*1000)>>16; //unsigned in official code
 	u16 scan_fmax=(((uint32_t)p->scan_end_frequency)*1000)>>16;
-	s32 sym_rate_min=100000/1000;
 	s32 sym_rate_max=45000000/1000;
 
 	vprintk("MINMAX: %d %d // %d %d", fff(p->scan_start_frequency),
@@ -587,7 +606,10 @@ static int si2183_scan_sat_start(struct neumo_dvb_frontend *fe, struct blindscan
 		fe->ops.tuner_ops.set_bandwidth(fe, bs->bandwidth);
 
 	si2183_scan_abort(client);
-	si2183_set_scan_limits(client, p);
+	/* the lowest symbol rate the frontend advertises; with less (it was
+	 * 100 kS/s) the chip gets stuck "searching" at a carrier that is cut
+	 * off by the start of the range */
+	si2183_set_scan_limits(client, p, SI2183_SCAN_SR_MIN_SEARCH);
 	si2183_enable_interaction(client);
 	si2183_set_scan_bandwidth(client, 0);
 
@@ -647,7 +669,7 @@ static int si2183_spectrum_init(struct neumo_dvb_frontend *fe, struct blindscan_
 		fe->ops.tuner_ops.set_bandwidth(fe, bs->bandwidth);
 
 	si2183_scan_abort(client);
-	si2183_set_scan_limits(client, p);
+	si2183_set_scan_limits(client, p, SI2183_SCAN_SR_MIN_SPECTRUM);
 	si2183_enable_interaction(client);
 	si2183_set_scan_bandwidth(client, 0);
 
@@ -673,7 +695,7 @@ static int si2183_spectrum_next(struct neumo_dvb_frontend *fe, struct blindscan_
 	bs->seek_freq = p->scan_start_frequency;
 
 	si2183_scan_abort(client);
-	si2183_set_scan_limits(client, p);
+	si2183_set_scan_limits(client, p, SI2183_SCAN_SR_MIN_SPECTRUM);
 	si2183_enable_interaction(client);
 	si2183_set_scan_bandwidth(client, 0);
 
@@ -689,7 +711,8 @@ static int si2183_get_spectrum_scan_fft_one_band(struct neumo_dvb_frontend *fe, 
 																								 int max_fft_size, int tuned_freq);
 
 int si2183_scan_sat_(struct neumo_dvb_frontend *fe, bool init,
-										unsigned int *delay, enum fe_status *status, bool dont_retune)
+										unsigned int *delay, enum fe_status *status, bool dont_retune,
+										unsigned int timeout_ms)
 {
 	struct i2c_client *client = fe->demodulator_priv;
 	struct neumo_dtv_frontend_properties *p = &fe->dtv_property_cache;
@@ -697,6 +720,9 @@ int si2183_scan_sat_(struct neumo_dvb_frontend *fe, bool init,
 	struct blindscan_state * bs = &state->blindscan_state;
 	struct si2183_scan_status_t* scan_status = &bs->scan_status;
 	bool found = false;
+	/* the chip can stay "searching" without ever asking for the tuner again
+	 * or ending: give up when it was silent for timeout_ms (0: wait on) */
+	unsigned long last_answer = jiffies;
 	/*set SAT agc*/
 	si2183_set_sat_agc(client);
 
@@ -743,7 +769,13 @@ int si2183_scan_sat_(struct neumo_dvb_frontend *fe, bool init,
 		 }
 
 
+		 if (timeout_ms && !scanint &&
+				 time_after(jiffies, last_answer + msecs_to_jiffies(timeout_ms))) {
+			 dprintk("no answer from the scan for %u ms, giving up", timeout_ms);
+			 goto _exit;
+		 }
 		 if ( (scanint == 1) ) { // Si2183_STATUS_SCANINT_TRIGGERED
+			 last_answer = jiffies;
 			 si2183_scan_status(client, Si2183_SCAN_STATUS_CMD_INTACK_CLEAR, scan_status);
 			 bs->skip_resume = false;
 
@@ -799,9 +831,13 @@ int si2183_scan_sat_(struct neumo_dvb_frontend *fe, bool init,
 					vprintk("FOUND1 freq=%d symrate=%d", fff(p->frequency), p->symbol_rate);
 					{
 						//compensate for the AFC measurement, as this is already included in the received frequency
+						/* the status read put the tuned frequency plus the offset the
+						 * demodulator measures into p->frequency. The carrier is where
+						 * the chip found it: report that, and keep the offset so that
+						 * later status reads give the same frequency */
 						int delta = p->frequency - state->demod_tuned_freq;
-						p->frequency = frequency - delta;
-						state->demod_tuned_freq = frequency -delta;
+						p->frequency = frequency;
+						state->demod_tuned_freq = frequency - delta;
 						vprintk("FOUND2 freq=%d symrate=%d", fff(p->frequency), p->symbol_rate);
 					}
 					found= true;
@@ -865,7 +901,7 @@ int si2183_scan_sat_(struct neumo_dvb_frontend *fe, bool init,
 
 int si2183_scan_sat(struct neumo_dvb_frontend *fe, bool init, unsigned int *delay, enum fe_status *status)
 {
-	return si2183_scan_sat_(fe, init, delay, status, false);
+	return si2183_scan_sat_(fe, init, delay, status, false, SI2183_SCAN_SILENCE_MS);
 }
 
 /*
@@ -1518,35 +1554,85 @@ int si2183_set_sat_agc(struct i2c_client *client)
 	return ret;
 }
 
-//returns true if retune is needed
+/*
+ * Blind tune: the band search of the chip over the search range around the
+ * requested frequency, the tuner following the chip's tune requests. (Kept
+ * on the requested frequency instead, the chip stays "searching" unless the
+ * carrier sits exactly there.) Of the carriers in the range the one the
+ * requested frequency lies in, else the nearest, is taken (carriers below
+ * the range, which the scan passes first, are skipped): frequency, symbol
+ * rate and standard go to the property cache and the caller tunes to them
+ * the normal way. The symbol rate the chip reports is exact, the frequency
+ * is not: the caller needs the capture range returned here to lock.
+ * Returns that capture range in kHz, or 0 if no carrier was found; then the
+ * property cache is as it was
+ */
 int blind_tune(struct neumo_dvb_frontend *fe)
 {
 	struct i2c_client *client = fe->demodulator_priv;
-	struct si2183_dev* state = i2c_get_clientdata(client);
 	struct neumo_dtv_frontend_properties* p = &fe->dtv_property_cache;
+	const u32 freq = p->frequency; /* kHz */
+	const u32 symbol_rate = p->symbol_rate;
+	const enum fe_delivery_system delsys = p->delivery_system;
+	u32 half = p->search_range / 2000; /* Hz, whole range -> kHz, either side */
+	unsigned long until = jiffies + msecs_to_jiffies(SI2183_BLIND_TUNE_MS);
 	unsigned int delay;
 	enum fe_status status;
 	bool init = true;
-	int delta;
-	bool need_retune;
-	vprintk("freq=%d", p->frequency);
+	bool found = false;
+	u32 below, tol;
+	u32 best_freq = 0, best_sr = 0, best_dist = 0, dist;
+	enum fe_delivery_system best_delsys = SYS_UNDEFINED;
 
-	p->scan_start_frequency = p->frequency;
-	p->scan_end_frequency = p->frequency;
-
-	si2183_scan_sat_(fe, init, &delay, &status, true);
-	delta = state->tuner_tuned_freq - state->demod_tuned_freq;
-	if(delta<0)
-		delta = -delta;
-	need_retune = (delta > 2000);
-	dprintk("si2183_scan_sat ended need_retune=%d", need_retune);
-	if(!need_retune) {
-		int bw = (p->symbol_rate/1000)*135/200 + 2000 +delta;
-		dprintk("reducing bandwidth to %d for symbol_rate %d", bw, p->symbol_rate);
-		if(fe->ops.tuner_ops.set_bandwidth)
-			fe->ops.tuner_ops.set_bandwidth(fe, bw);
+	if (half < 2000)
+		half = 2000;
+	else if (half > 25000)
+		half = 25000;
+	vprintk("freq=%d range=+-%d", freq, half);
+	below = half + SI2183_BLIND_CARRIER_HALF;
+	p->scan_start_frequency = freq > below ? freq - below : 0;
+	p->scan_end_frequency = freq + half;
+	while (time_before(jiffies, until)) {
+		status = 0;
+		si2183_scan_sat_(fe, init, &delay, &status, false, SI2183_BLIND_SILENCE_MS);
+		init = false;
+		if (!(status & FE_HAS_LOCK))
+			break; /* nothing (more) there, or stopped */
+		tol = SI2183_BLIND_FREQ_ERROR(p->symbol_rate);
+		if (p->frequency > freq + half + tol)
+			break; /* the search has left the range */
+		if (p->frequency + half + tol < freq)
+			continue; /* below the range */
+		dist = p->frequency > freq ? p->frequency - freq : freq - p->frequency;
+		if (!found || dist < best_dist) {
+			found = true;
+			best_freq = p->frequency;
+			best_sr = p->symbol_rate;
+			best_delsys = p->delivery_system;
+			best_dist = dist;
+		}
+		/* the carriers come in rising order: no nearer one follows one at
+		 * or above the requested frequency, or one that covers it */
+		if (p->frequency >= freq || dist <= p->symbol_rate / 2000)
+			break;
 	}
-	return need_retune;
+	/* out of the scan mode of the chip, also with a carrier locked in it */
+	si2183_scan_abort(client);
+	if (found) {
+		p->frequency = best_freq;
+		p->symbol_rate = best_sr;
+		p->delivery_system = best_delsys == SYS_UNDEFINED ? SYS_DVBS2 : best_delsys;
+	} else {
+		p->frequency = freq;
+		p->symbol_rate = symbol_rate;
+		p->delivery_system = delsys;
+	}
+	dprintk("blind tune at %d kHz +-%d: %s freq=%d symbol_rate=%d", freq, half,
+					found ? "found" : "nothing found", p->frequency, p->symbol_rate);
+	if (!found)
+		return 0;
+	tol = SI2183_BLIND_FREQ_ERROR(best_sr);
+	return tol > 4000 ? tol : 4000;
 }
 
 //check for incorrect include files

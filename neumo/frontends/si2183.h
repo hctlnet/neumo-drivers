@@ -154,9 +154,11 @@ struct si2183_dev {
 	bool ts_clock_gapped;
 	int start_clk_mode;
 	u8 agc_mode;
+	bool sat_spectrum_inverted; /* as the mode property was set at the last satellite tune */
 	struct si_base *base;
 	s32 tuner_tuned_freq; //frequency asked of tuner, without any correction
 	s32 demod_tuned_freq; //frequency asked of tuner, plus baseband correction
+	u16 sat_afc_range; /* kHz, of a blind tune; 0: the default */
 	void (*RF_switch)(struct i2c_adapter * i2c,u8 rf_in,u8 flag);
 	int nr; //adapter aka adapter number
 	u8 rf_in;
@@ -188,7 +190,8 @@ int si2183_spectrum_start(struct neumo_dvb_frontend *fe,
 													unsigned int *delay, enum fe_status *status);
 int si2183_spectrum_get(struct neumo_dvb_frontend *fe, struct dtv_fe_spectrum* user);
 int si2183_scan_sat_(struct neumo_dvb_frontend *fe, bool init,
-										 unsigned int *delay,  enum fe_status *status, bool dont_retune);
+										 unsigned int *delay,  enum fe_status *status, bool dont_retune,
+										 unsigned int timeout_ms);
 int si2183_scan_sat(struct neumo_dvb_frontend *fe, bool init,
 										unsigned int *delay,  enum fe_status *status);
 int si2183_constellation_start(struct neumo_dvb_frontend *fe,
