@@ -10,7 +10,19 @@ README of the original project.
 What `main` adds:
 
 - **DigitalDevices cards:** the ddbridge driver of
-  [dddvb](https://github.com/DigitalDevices/dddvb) 0.9.42 in this tree.
+  [dddvb](https://github.com/DigitalDevices/dddvb) 0.9.42 in this tree, so that
+  they and TBS cards run in one computer with one set of modules.
+- **TBS 6508 (si2183, RDA5816):**
+  - both tuners of a pair (0/1, 2/3, 4/5, 6/7) switch the LNB voltage of the
+    satellite input they share and send their tone and DiSEqC messages through
+    it; before, the odd one had no LNB power while its partner was idle. Both
+    need the same polarisation and band, unless the cable is a Unicable one;
+  - blind tune: the band search of the chip finds the carrier around the
+    frequency asked for, also with a wrong symbol rate. Narrow carriers (seen
+    with 5.7 and 13.3 MS/s) can take too long to be found;
+  - spectrum: the levels are right after a tune as well, over the whole width
+    of each slice. 1100 MHz take about a minute;
+  - the tuner is set to the kHz, not to whole MHz.
 - **stid135 (TBS 6909X, 6903X):**
   - a stream that is no transport stream (GSE, generic continuous) is locked
     and comes out as BBFrames; no lock is reported for a carrier without TS
@@ -23,8 +35,14 @@ What `main` adds:
     lost packets on transponders with full frames;
   - PLS: `DTV_SCRAMBLING_SEQUENCE_INDEX`, gold code 0, the bounds of the PLS
     search list;
-  - DiSEqC: the mini DiSEqC tone burst, Unicable commands while other demods
-    share the RF input, no endless waits for room in the TX FIFO;
+  - DiSEqC: the mini DiSEqC tone burst, no endless waits for room in the TX
+    FIFO;
+  - Unicable: each command is sent at 18 V and the cable rests at 13 V, however
+    many demods share the RF input. Before, only a demod alone on the input
+    raised the voltage, and the LNB ignored the commands of the others as soon
+    as another receiver fed the same cable;
+  - the MODCODs of a single stream with ACM/VCM (`DTV_MODCOD_LIST` and sysfs),
+    not only those of a multistream;
   - RF inputs: a slave left alone on its RF input becomes its master;
   - the chip mutex is released while a demod waits (FFT, constellation, PLS
     search), and chips, cards and demods are attached and torn down safely;
@@ -43,12 +61,18 @@ What `main` adds:
   list lengths of `FE_GET_PROPERTY` and `DTV_PLS_SEARCH_LIST` are checked; the
   raw hardware write ioctls need `CAP_SYS_ADMIN`; BBFrames of a stream that is
   no transport stream are passed on as they are; feeds of a released demux are
-  not reused; a frontend has room for 16 delivery systems.
+  not reused; a frontend has room for 16 delivery systems; with
+  Linux 7.1 and later, opening a demux or dvr device no longer leaves a warning
+  with a stack trace in the log.
 - **si2183 blindscan:** spectrum acquisition with the RDA5816 tuner (TBS 5927).
+- **RTL2832U sticks with the FC0012 tuner:** its driver is in this tree, the one
+  of the kernel does not fit the frontends here. It loads and tunes; DVB-T
+  reception was not tried.
 - **Build:** without warnings against Linux 6.18 and 7.3.
 
-It was tested with a TBS 6909X (stid135) and tvheadend-ng. The ddbridge
-driver of this tree builds, but was not tested with a card.
+In use with tvheadend: a TBS 6909X (Linux 6.18), and a TBS 6508 (DVB-S/S2)
+together with a DigitalDevices MAX M8E (Linux 7.3). Other cards were not tried
+with these changes.
 
 # What is this?
 This repository contains the neumo drivers for TBS dvb cards.

@@ -63,7 +63,12 @@ struct sec_priv {
 	struct tbsecp3_adapter *adap;
 	int (*set_voltage)(struct neumo_dvb_frontend *fe,
 				 enum fe_sec_voltage voltage);
+	enum fe_sec_voltage voltage; /* the last one asked for */
 };
+
+/* the LNB GPIOs (read-modify-write of shared banks) and sec_priv.voltage */
+static DEFINE_MUTEX(tbsecp3_lnb_lock);
+
 /*
 	The register callbacks below are only used by the FE_ECP3FW_* and FE_24CXX_*
 	ioctls of the frontends, with offsets from user space: only aligned 32 bit
@@ -507,32 +512,49 @@ static int tbs6903x_set_voltage(struct i2c_adapter *i2c, enum fe_sec_voltage vol
 		return 0;
 }
 
+/*
+ * The other adapter on the LNB cable of this one, NULL: none. TBS 6508: the
+ * adapters 0/1, 2/3, 4/5 and 6/7 share one satellite input; both switch its
+ * LNB voltage (the same GPIOs), the DiSEqC of both goes out on the port of
+ * the even one (si2183_config.sec_client).
+ */
+static struct tbsecp3_adapter *tbsecp3_lnb_partner(struct tbsecp3_adapter *adap)
+{
+	struct tbsecp3_dev *dev = adap->dev;
+
+	switch (dev->info->board_id) {
+	case TBSECP3_BOARD_TBS6508:
+		if ((adap->nr ^ 1) < dev->info->adapters)
+			return &dev->adapter[adap->nr ^ 1];
+		return NULL;
+	default:
+		return NULL;
+	}
+}
+
 static int tbsecp3_set_voltage(struct neumo_dvb_frontend* fe,
 		enum fe_sec_voltage voltage)
 {
 	struct sec_priv *priv = fe->sec_priv;
 	struct tbsecp3_gpio_config *cfg = &priv->adap->cfg->gpio;
 	struct tbsecp3_dev *dev = priv->adap->dev;
-	bool is_slave;
+	struct tbsecp3_adapter *partner = tbsecp3_lnb_partner(priv->adap);
+	struct sec_priv *partner_priv;
+	enum fe_sec_voltage lnb_voltage = voltage;
 
 	dev_dbg(&dev->pci_dev->dev, "%s() %s\n", __func__,
 		voltage == SEC_VOLTAGE_13 ? "SEC_VOLTAGE_13" :
 		voltage == SEC_VOLTAGE_18 ? "SEC_VOLTAGE_18" :
 		"SEC_VOLTAGE_OFF");
 
-	is_slave =false;
-	switch(dev->info->board_id) {
-	case TBSECP3_BOARD_TBS6508:
-		/* odd numbered tuners of the card are considered slaves */
-		is_slave = (priv->adap->nr %2);
-		;
-	default:
-		;
-	}
-	dprintk("Set voltage voltage=%d\n", voltage);
-	if(is_slave)
-		return 0;
-	switch (voltage) {
+	mutex_lock(&tbsecp3_lnb_lock);
+	priv->voltage = voltage;
+	/* the LNB stays powered while the other adapter on its cable uses it */
+	partner_priv = partner ? partner->sec : NULL;
+	if (voltage == SEC_VOLTAGE_OFF && partner_priv)
+		lnb_voltage = partner_priv->voltage;
+	dprintk("Set voltage voltage=%d lnb=%d\n", voltage, lnb_voltage);
+	switch (lnb_voltage) {
 		case SEC_VOLTAGE_13:
 			tbsecp3_gpio_set_pin(dev, &cfg->lnb_power, 1);
 			tbsecp3_gpio_set_pin(dev, &cfg->lnb_voltage, 0);
@@ -545,6 +567,7 @@ static int tbsecp3_set_voltage(struct neumo_dvb_frontend* fe,
 			tbsecp3_gpio_set_pin(dev, &cfg->lnb_power, 0);
 			break;
 	}
+	mutex_unlock(&tbsecp3_lnb_lock);
 
 	if (priv->set_voltage)
 		return priv->set_voltage(fe, voltage);
@@ -559,12 +582,18 @@ static void tbsecp3_release_sec(struct neumo_dvb_frontend* fe)
 	if (fe == NULL)
 		return;
 
+	mutex_lock(&tbsecp3_lnb_lock); /* tbsecp3_set_voltage() of the partner */
 	priv = fe->sec_priv;
-	if (priv == NULL)
+	if (priv == NULL) {
+		mutex_unlock(&tbsecp3_lnb_lock);
 		return;
+	}
 
 	fe->ops.set_voltage = priv->set_voltage;
 	fe->sec_priv = NULL;
+	if (priv->adap->sec == priv)
+		priv->adap->sec = NULL;
+	mutex_unlock(&tbsecp3_lnb_lock);
 	kfree(priv);
 }
 
@@ -578,10 +607,12 @@ static struct neumo_dvb_frontend *tbsecp3_attach_sec(struct tbsecp3_adapter *ada
 
 	priv->set_voltage = fe->ops.set_voltage;
 	priv->adap = adap;
+	priv->voltage = SEC_VOLTAGE_OFF;
 
 //	fe->ops.release_sec = tbsecp3_release_sec;
 	fe->ops.set_voltage = tbsecp3_set_voltage;
 	fe->sec_priv = priv;
+	adap->sec = priv;
 
 	return fe;
 }
@@ -2007,11 +2038,24 @@ static int tbsecp3_frontend_attach(struct tbsecp3_adapter *adapter)
 		strscpy(info.type, "si2183", I2C_NAME_SIZE);
 		info.addr = (adapter->nr %2) ? 0x67 : 0x64;
 		si2183_config.agc_mode = (adapter->nr %2)? 0x5 : 0x4;
+		/* the odd adapters have no LNB port wired: tone and DiSEqC go out on
+			 the port of the even one on the same satellite input (attached
+			 before them) */
+		if (adapter->nr % 2)
+			si2183_config.sec_client = dev->adapter[adapter->nr - 1].i2c_client_demod;
 		info.platform_data = &si2183_config;
 		request_module(info.type);
 		client_demod = i2c_new_client_device(i2c, &info);
 		if (!i2c_client_has_driver(client_demod))
 			goto frontend_atach_fail;
+		if (!try_module_get(client_demod->dev.driver->owner)) {
+			i2c_unregister_device(client_demod);
+			goto frontend_atach_fail;
+		}
+		/*This needs to be repeated from above, because the dvb code
+			will decrease module refcnt once for each adapter and the
+			sat tuner would not have taken a reference: only the dvbt/dvbc tuner takes one and
+			fe2 is a copy of fe (see below)*/
 		if (!try_module_get(client_demod->dev.driver->owner)) {
 			i2c_unregister_device(client_demod);
 			goto frontend_atach_fail;
@@ -2031,6 +2075,10 @@ static int tbsecp3_frontend_attach(struct tbsecp3_adapter *adapter)
 		adapter->fe->ops.delsys[2] = SYS_DVBC_ANNEX_A;
 		adapter->fe->ops.delsys[3] = SYS_ISDBT;
 		adapter->fe->ops.delsys[4] = SYS_DVBC_ANNEX_B;
+		adapter->fe->ops.delsys[5] = SYS_AUTO;
+		//The following limits are determined by the tuner
+		adapter->fe->ops.info.frequency_min_hz = 0x0;
+		adapter->fe->ops.info.frequency_max_hz = 0xffffffff;
 
 		/* attach tuner */
 		memset(&si2157_config, 0, sizeof(si2157_config));
@@ -2058,7 +2106,15 @@ static int tbsecp3_frontend_attach(struct tbsecp3_adapter *adapter)
 		adapter->fe2->ops.delsys[0] = SYS_DVBS;
 		adapter->fe2->ops.delsys[1] = SYS_DVBS2;
 		adapter->fe2->ops.delsys[2] = SYS_DSS;
+		adapter->fe2->ops.delsys[3] = SYS_AUTO;
 		adapter->fe2->id = 1;
+		//The following limits are determined by the tuner
+		adapter->fe2->ops.info.frequency_min_hz = 0;
+		adapter->fe2->ops.info.frequency_max_hz = 0xffffffff;
+		/* the satellite input: the one of the even adapter */
+		adapter->fe2->ops.info.rf_inputs[0] = adapter->nr & ~1;
+		adapter->fe2->ops.info.num_rf_inputs = 1;
+		adapter->fe2->ops.info.default_rf_input = adapter->nr & ~1;
 		if (dvb_attach(rda5816_attach, adapter->fe2, &rda5816_cfg[(adapter->nr %2)],
 				i2c) == NULL) {
 			dev_err(&dev->pci_dev->dev,

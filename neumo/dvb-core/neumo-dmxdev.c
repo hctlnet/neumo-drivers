@@ -218,6 +218,9 @@ static int neumo_dvb_dvr_open(struct inode *inode, struct file *file)
 		dvb_ringbuffer_init(&dmxdev->dvr_buffer, mem, DVR_BUFFER_SIZE);
 		if (dmxdev->may_do_mmap)
 			dvb_vb2_init(&dmxdev->dvr_vb2_ctx, "dvr",
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0))
+				     &dmxdev->mutex,
+#endif
 				     file->f_flags & O_NONBLOCK);
 		dvbdev->readers--;
 	}
@@ -1034,6 +1037,9 @@ static int neumo_dvb_demux_open(struct inode *inode, struct file *file)
 
 	dvb_ringbuffer_init(&dmxdevfilter->buffer, NULL, 8192);
 	dvb_vb2_init(&dmxdevfilter->vb2_ctx, "demux_filter",
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0))
+		     &dmxdevfilter->mutex,
+#endif
 		     file->f_flags & O_NONBLOCK);
 	dmxdevfilter->type = DMXDEV_TYPE_NONE;
 	INIT_LIST_HEAD(&dmxdevfilter->feed.dmxdev_feed_list);

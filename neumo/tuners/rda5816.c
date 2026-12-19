@@ -1,4 +1,5 @@
 #include <linux/bitrev.h>
+#include <linux/math64.h>
 #include "rda5816.h"
 
 struct rda5816_priv{
@@ -290,6 +291,36 @@ static int rda5816_init(struct neumo_dvb_frontend *fe)
 	return 0;
 
 }
+/*
+ * The band and the divider of the PLL for a frequency in kHz. The divider
+ * is the frequency over that of the crystal with 21 fractional bits, so it
+ * takes the kHz as they are (it was set in whole MHz, up to 1 MHz below
+ * the frequency asked for, which the caller took for the tuned one)
+ */
+static void rda5816_set_pll(struct rda5816_priv *priv, u32 khz)
+{
+	u8 buffer;
+	u32 div;
+
+	rda5816_rd(priv, 0x65, &buffer);
+	if (khz / 1000 > 1075) {
+		buffer &= 0xF7;
+		buffer |= 0x10;
+	} else {
+		buffer &= 0xEF;
+		buffer |= 0x08;
+		khz *= 2;
+	}
+	rda5816_wr(priv, 0x65, buffer);
+
+	/* crystal: 27 MHz or 24 MHz */
+	div = (u32)div_u64((u64)khz << 21, priv->cfg->xtal ? 27000 : 24000);
+	rda5816_wr(priv, 0x07, (u8)(div >> 24));
+	rda5816_wr(priv, 0x08, (u8)(div >> 16));
+	rda5816_wr(priv, 0x09, (u8)(div >> 8));
+	rda5816_wr(priv, 0x0a, (u8)div);
+}
+
 static int rda5816_set_params(struct neumo_dvb_frontend *fe)
 {
 	struct rda5816_priv *priv = fe->tuner_priv;
@@ -297,52 +328,19 @@ static int rda5816_set_params(struct neumo_dvb_frontend *fe)
 	u8 buffer;
 	u8 Filter_bw_control_bit;
 	int i;
-	u32 fPLL, bw,fSym,temp_value = 0;
+	u32 fPLL, bw,fSym;
 
 	dev_dbg(&priv->i2c->dev, "%s() delivery_system=%d frequency=%d " \
 			"symbol_rate=%d\n", __func__,
 			c->delivery_system, c->frequency, c->symbol_rate);
 
 
-	printk("%s() delivery_system=%d frequency=%d " \
-			"symbol_rate=%d\n", __func__,
-			c->delivery_system, c->frequency, c->symbol_rate);
-
-
- 	fPLL = c->frequency/1000;
+ 	fPLL = c->frequency;
 	fSym = c->symbol_rate/1000;
 
 	 rda5816_wr(priv,0x04,0xc1);
 	 //set frequency start
-	 if(fPLL>1075)
-	 {
-		 rda5816_rd(priv,0x65,&buffer);
-		 buffer &= 0xF7;
-		 buffer |= 0x10;
-		 rda5816_wr(priv,0x65,buffer);
-	 }
-	 else
-	 {
-		 rda5816_rd(priv,0x65,&buffer);
-		 buffer &= 0xEF;
-		 buffer |= 0x08;
-		 rda5816_wr(priv,0x65,buffer);
-		 fPLL = fPLL * 2;
-	 }
-
- 	if(priv->cfg->xtal)
-	 	temp_value = (unsigned long)fPLL* 77672;	 //((2^21) / RDA5816sw__XTALFREQ);
- 	else
-		temp_value = (unsigned long)fPLL* 87381;
-
-	 buffer = ((unsigned char)((temp_value>>24)&0xff));
-	 rda5816_wr(priv,0x07,buffer);
-	 buffer = ((unsigned char)((temp_value>>16)&0xff));
-	 rda5816_wr(priv,0x08,buffer);
-	 buffer = ((unsigned char)((temp_value>>8)&0xff));
-	 rda5816_wr(priv,0x09,buffer);
-	 buffer = ((unsigned char)( temp_value&0xff));
-	 rda5816_wr(priv,0x0a,buffer);
+	 rda5816_set_pll(priv, fPLL);
 	 //set frequency end
 	 // set Filter bandwidth start
 	 bw=fSym;
@@ -369,13 +367,8 @@ static int rda5816_set_params(struct neumo_dvb_frontend *fe)
 	 }
 
 	 if((buffer & 0x03) != 0x03){
-
-		 printk("rda5816 unlocked!!\n"); //unlocked
+		 dev_warn(&priv->i2c->dev, "rda5816: PLL not locked at %u kHz\n", c->frequency);
 	 }
-	 else{
-
-		printk("rda5816 locked...\n"); //locked
-		}
 
  	 return 0;
 
@@ -451,36 +444,9 @@ static void rda5816_release(struct neumo_dvb_frontend* fe)
 static int rda5816_set_frequency(struct neumo_dvb_frontend *fe, u32 frequency)
 {
 	struct rda5816_priv *priv = fe->tuner_priv;
-	u8 buffer;
-	u32 fPLL, temp_value = 0;
-
-	fPLL = frequency / 1000; /* Hz to MHz */
 
 	rda5816_wr(priv, 0x04, 0xc1);
-
-	if (fPLL > 1075) {
-		rda5816_rd(priv, 0x65, &buffer);
-		buffer &= 0xF7;
-		buffer |= 0x10;
-		rda5816_wr(priv, 0x65, buffer);
-	} else {
-		rda5816_rd(priv, 0x65, &buffer);
-		buffer &= 0xEF;
-		buffer |= 0x08;
-		rda5816_wr(priv, 0x65, buffer);
-		fPLL = fPLL * 2;
-	}
-
-	if (priv->cfg->xtal)
-		temp_value = (unsigned long)fPLL * 77672;
-	else
-		temp_value = (unsigned long)fPLL * 87381;
-
-	rda5816_wr(priv, 0x07, (u8)((temp_value >> 24) & 0xff));
-	rda5816_wr(priv, 0x08, (u8)((temp_value >> 16) & 0xff));
-	rda5816_wr(priv, 0x09, (u8)((temp_value >> 8) & 0xff));
-	rda5816_wr(priv, 0x0a, (u8)(temp_value & 0xff));
-
+	rda5816_set_pll(priv, frequency);
 	rda5816_wr(priv, 0x04, 0xc3);
 	msleep(5);
 
@@ -490,14 +456,18 @@ static int rda5816_set_frequency(struct neumo_dvb_frontend *fe, u32 frequency)
 static int rda5816_set_bandwidth(struct neumo_dvb_frontend *fe, u32 bandwidth)
 {
 	struct rda5816_priv *priv = fe->tuner_priv;
+	u32 mhz;
 	u8 filter_bw;
 
-	/* bandwidth is in kHz, convert to MHz for filter calc */
-	filter_bw = (u8)((bandwidth / 1000 * 135 / 200 + 4000) / 1000);
-	if (filter_bw < 4)
-		filter_bw = 4;
-	else if (filter_bw > 40)
-		filter_bw = 40;
+	/* bandwidth is the cut-off of the low-pass filter in kHz, as the
+	 * callers compute it (symbol rate * 0.675 plus a margin, 40000 for a
+	 * spectrum slice); the register takes MHz, 4 to 40 */
+	mhz = DIV_ROUND_UP(bandwidth, 1000);
+	if (mhz < 4)
+		mhz = 4;
+	else if (mhz > 40)
+		mhz = 40;
+	filter_bw = (u8)mhz;
 
 	filter_bw &= 0x3f;
 	filter_bw |= 0x40;

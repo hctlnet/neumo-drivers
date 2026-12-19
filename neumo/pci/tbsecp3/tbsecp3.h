@@ -229,6 +229,7 @@ struct tbsecp3_adapter {
 	struct neumo_dvb_frontend *fe;
 	struct neumo_dvb_frontend *fe2;
 	struct neumo_dvb_frontend _fe2;
+	struct sec_priv *sec;	/* of the frontend that switches the LNB voltage, NULL: none */
 	struct neumo_dvb_demux demux;
 	struct neumo_dmxdev dmxdev;
 	struct dvb_net dvbnet;

@@ -102,7 +102,9 @@ struct dvb_buffer {
  */
 struct dvb_vb2_ctx {
 	struct vb2_queue	vb_q;
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(7, 1, 0))
 	struct mutex		mutex;
+#endif
 	spinlock_t		slock;
 	struct list_head	dvb_q;
 	struct dvb_buffer	*buf;
@@ -120,8 +122,11 @@ struct dvb_vb2_ctx {
 };
 
 #ifndef CONFIG_DVB_MMAP
-static inline int dvb_vb2_init(struct dvb_vb2_ctx *ctx,
-			       const char *name, int non_blocking)
+static inline int dvb_vb2_init(struct dvb_vb2_ctx *ctx, const char *name,
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0))
+			       struct mutex *mutex,
+#endif
+			       int non_blocking)
 {
 	return 0;
 };
@@ -144,10 +149,17 @@ static inline __poll_t dvb_vb2_poll(struct dvb_vb2_ctx *ctx,
  *
  * @ctx:	control struct for VB2 handler
  * @name:	name for the VB2 handler
+ * @mutex:	(from Linux 7.1) the lock its ioctls are called with, let go of while
+ *		a call waits for a buffer
  * @non_blocking:
  *		if not zero, it means that the device is at non-blocking mode
  */
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0))
+int dvb_vb2_init(struct dvb_vb2_ctx *ctx, const char *name,
+		 struct mutex *mutex, int non_blocking);
+#else
 int dvb_vb2_init(struct dvb_vb2_ctx *ctx, const char *name, int non_blocking);
+#endif
 
 /**
  * dvb_vb2_release - Releases the VB2 handler allocated resources and

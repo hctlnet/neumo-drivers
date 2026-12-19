@@ -555,7 +555,7 @@ static int set_input(struct neumo_dvb_frontend *fe, int input)
 {
 	struct sx8 *state = fe->demodulator_priv;
 
-	if (input >= SX8_TUNER_NUM)
+	if (input < 0 || input >= SX8_TUNER_NUM)
 		return -EINVAL;
 	if (state->mci.tuner == input)
 		return 0;

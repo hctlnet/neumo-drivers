@@ -44,6 +44,10 @@ MODULE_PARM_DESC(si2183_verbose, "verbose debugging");
 #define SI2183_PROP_DVBT2_MODE	0x1304
 #define SI2183_PROP_DVBS2_SR	0x1401
 #define SI2183_PROP_DVBS_SR	0x1501
+/* how far (kHz) off the tuned frequency the demodulator still locks */
+#define SI2183_PROP_DVBS2_AFC_RANGE	0x1402
+#define SI2183_PROP_DVBS_AFC_RANGE	0x1502
+#define SI2183_AFC_RANGE_DEFAULT	4000
 #define SI2183_PROP_MCNS_CONST  0x1601
 #define SI2183_PROP_MCNS_SR     0x1602
 
@@ -352,8 +356,13 @@ int si2183_read_status(struct neumo_dvb_frontend *fe, enum fe_status *status)
 	switch (delsys) {
 	case SYS_DVBS:
 	case SYS_DVBS2:
-		vprintk("xxx tuner=%d demod=%d afc=%d", fff( state->tuner_tuned_freq),  fff(state->demod_tuned_freq), afc_freq);
-		c->frequency = state->demod_tuned_freq  + (c->inversion ? -afc_freq : afc_freq);
+		vprintk("xxx tuner=%d demod=%d afc=%d inv=%d", fff( state->tuner_tuned_freq),  fff(state->demod_tuned_freq), afc_freq, c->inversion);
+		/* the offset counts along the spectrum as the demodulator was set to
+		 * take it at the tune. (The inversion it reports here is that of the
+		 * carrier against this setting and says nothing about the direction:
+		 * going by it put half the carriers on the wrong side of the tuned
+		 * frequency.) */
+		c->frequency = state->demod_tuned_freq  + (state->sat_spectrum_inverted ? -afc_freq : afc_freq);
 		break;
 	default:
 		c->frequency = state->demod_tuned_freq  + (c->inversion ? -afc_freq*1000 : afc_freq/1000);
@@ -440,7 +449,7 @@ int si2183_read_status(struct neumo_dvb_frontend *fe, enum fe_status *status)
 				(stream_type_override&0x3) <<6 //msb not used
 				;
 			c->matype_valid = true;
-			dprintk("num_is =%d is_mis=%d stream_type=0x%x matype=0x%x [10]=0x%x", cmd.args[11], is_mis, stream_type,
+			vprintk("num_is =%d is_mis=%d stream_type=0x%x matype=0x%x [10]=0x%x", cmd.args[11], is_mis, stream_type,
 							c->matype_val, cmd.args[10]);
 			if(is_mis) {
 				int pls_mode = (c->stream_id >> 26) & 3;
@@ -744,12 +753,20 @@ static int si2183_set_dvbs(struct neumo_dvb_frontend *fe)
 	}
 	if (c->inversion)
 		prop |= 0x100;
+	state->sat_spectrum_inverted = !!(prop & 0x100);
 	ret = si2183_set_prop16(client, SI2183_PROP_MODE, &prop);
 	if (ret) {
 		dev_err(&client->dev, "err set dvb-s/s2 mode");
 		return ret;
 	}
 
+	/* the capture range: the default, or the wider one of a blind tune */
+	prop = state->sat_afc_range ? state->sat_afc_range : SI2183_AFC_RANGE_DEFAULT;
+	ret = si2183_set_prop16(client, c->delivery_system == SYS_DVBS2 ||
+													c->delivery_system == SYS_AUTO ?
+													SI2183_PROP_DVBS2_AFC_RANGE : SI2183_PROP_DVBS_AFC_RANGE, &prop);
+	if (ret)
+		dev_warn(&client->dev, "err setting the afc range");
 	/* symbol rate */
 	prop = c->symbol_rate / 1000;
 	switch (c->delivery_system) {
@@ -939,12 +956,11 @@ int si2183_set_frontend(struct neumo_dvb_frontend *fe)
 	int ret;
 	struct si2183_cmd cmd;
 	bool blind = is_blind(p);
-	if(blind) {
-		bool need_retune = blind_tune(fe);
-		if(! need_retune)
-			return 0;
-		dprintk("xxx Attempting retune");
-	}
+	/* a blind tune: the carrier the band search of the chip finds near the
+	 * requested frequency, tuned to below with a capture range that covers
+	 * the error of the frequency the chip reports. Nothing found: a plain
+	 * tune with the values given, which also takes the chip out of its scan */
+	state->sat_afc_range = blind ? blind_tune(fe) : 0;
 
 	if (p->delivery_system == SYS_AUTO)
 		p->delivery_system = SYS_DVBS2; /*TODO: remove this and instead relax user specified choice:
@@ -998,6 +1014,10 @@ int si2183_set_frontend(struct neumo_dvb_frontend *fe)
 		ret = fe->ops.tuner_ops.set_params(fe);
 		if(p->delivery_system == SYS_AUTO)
 			p->symbol_rate = saved_sr;
+		/* the carrier of a blind tune may sit off centre by the capture range */
+		if (ret >= 0 && state->sat_afc_range && fe->ops.tuner_ops.set_bandwidth)
+			fe->ops.tuner_ops.set_bandwidth(fe, p->symbol_rate / 1000 * 135 / 200 +
+																			4000 + state->sat_afc_range);
 		state->demod_tuned_freq= p->frequency;
 		state->tuner_tuned_freq= p->frequency;
 #ifndef SI2183_USE_I2C_MUX
@@ -1053,27 +1073,23 @@ int si2183_set_frontend(struct neumo_dvb_frontend *fe)
 	return ret;
 }
 
-static int si2183_init(struct neumo_dvb_frontend *fe)
+/*
+ * The power of the demodulator: up while one of its frontends is in use, or
+ * while another demodulator drives its LNB through this one's port
+ * (SI2183_SEC_USER, see struct si2183_config); state->power_lock.
+ */
+#define SI2183_SEC_USER (1 << 7)
+
+/* power up (load the firmware the first time) */
+static int si2183_power_up(struct i2c_client *client)
 {
-	struct i2c_client *client = fe->demodulator_priv;
 	struct si2183_dev* state = i2c_get_clientdata(client);
-	struct neumo_dtv_frontend_properties *c = &fe->dtv_property_cache;
 	int ret = 0, len, remaining;
 	const struct firmware *fw;
 	const char *fw_name;
 	struct si2183_cmd cmd;
 	unsigned int chip_id;
 	u16 prop;
-
-	dprintk("init");
-
-	if (state->active_fe) {
-		state->active_fe |= (1 << fe->id);
-		return 0;
-	}
-
-	c->cnr.len = 1;
-	c->cnr.stat[0].scale = FE_SCALE_DECIBEL;
 
 	/* initialize */
 	memcpy(cmd.args, "\xc0\x12\x00\x0c\x00\x0d\x16\x00\x00\x00\x00\x00\x00", 13);
@@ -1271,7 +1287,6 @@ static int si2183_init(struct neumo_dvb_frontend *fe)
 
 	state->fw_loaded = true;
  warm:
-	state->active_fe |= (1 << fe->id);
 	return 0;
 
  err:
@@ -1279,29 +1294,112 @@ static int si2183_init(struct neumo_dvb_frontend *fe)
 	return ret;
 }
 
-static int si2183_sleep(struct neumo_dvb_frontend *fe)
+static int si2183_power_down(struct i2c_client *client)
 {
-	struct i2c_client *client = fe->demodulator_priv;
-	struct si2183_dev* state = i2c_get_clientdata(client);
-	int ret;
 	struct si2183_cmd cmd;
-
-	//dev_dbg(&client->dev, "");
-
-	state->active_fe &= ~(1 << fe->id);
-	if (state->active_fe)
-		return 0;
+	int ret;
 
 	memcpy(cmd.args, "\x13", 1);
 	cmd.wlen = 1;
 	cmd.rlen = 0;
 	ret = si2183_cmd_execute(client, &cmd);
 	if (ret)
-		goto err;
+		dev_dbg(&client->dev, "failed=%d", ret);
+	return ret;
+}
 
-	return 0;
- err:
-	dev_dbg(&client->dev, "failed=%d", ret);
+/* the frontend is the satellite one of the demodulator */
+static bool si2183_fe_is_sat(struct neumo_dvb_frontend *fe)
+{
+	int i;
+
+	for (i = 0; i < MAX_DELSYS && fe->ops.delsys[i]; i++)
+		if (fe->ops.delsys[i] == SYS_DVBS || fe->ops.delsys[i] == SYS_DVBS2 ||
+				fe->ops.delsys[i] == SYS_DSS)
+			return true;
+	return false;
+}
+
+/* another demodulator drives its LNB through the port of this one: it stays
+ * powered up until si2183_sec_put() */
+static int si2183_sec_get(struct i2c_client *client)
+{
+	struct si2183_dev* state = i2c_get_clientdata(client);
+	int ret = 0;
+
+	mutex_lock(&state->power_lock);
+	if (!state->active_fe)
+		ret = si2183_power_up(client);
+	if (!ret)
+		state->active_fe |= SI2183_SEC_USER;
+	mutex_unlock(&state->power_lock);
+	return ret;
+}
+
+static void si2183_sec_put(struct i2c_client *client)
+{
+	struct si2183_dev* state = i2c_get_clientdata(client);
+
+	mutex_lock(&state->power_lock);
+	if (state->active_fe & SI2183_SEC_USER) {
+		state->active_fe &= ~SI2183_SEC_USER;
+		if (!state->active_fe)
+			si2183_power_down(client);
+	}
+	mutex_unlock(&state->power_lock);
+}
+
+/* the demodulator whose port the tone, DiSEqC and burst of fe go out on */
+static struct i2c_client *si2183_sec_out(struct neumo_dvb_frontend *fe)
+{
+	struct i2c_client *client = fe->demodulator_priv;
+	struct si2183_dev* state = i2c_get_clientdata(client);
+
+	return state->sec_client ? state->sec_client : client;
+}
+
+static int si2183_init(struct neumo_dvb_frontend *fe)
+{
+	struct i2c_client *client = fe->demodulator_priv;
+	struct si2183_dev* state = i2c_get_clientdata(client);
+	struct neumo_dtv_frontend_properties *c = &fe->dtv_property_cache;
+	int ret = 0;
+
+	dprintk("init");
+
+	c->cnr.len = 1;
+	c->cnr.stat[0].scale = FE_SCALE_DECIBEL;
+
+	mutex_lock(&state->power_lock);
+	if (!state->active_fe)
+		ret = si2183_power_up(client);
+	if (!ret)
+		state->active_fe |= (1 << fe->id);
+	mutex_unlock(&state->power_lock);
+
+	/* the LNB is driven through the port of another demodulator */
+	if (!ret && state->sec_client && si2183_fe_is_sat(fe)) {
+		ret = si2183_sec_get(state->sec_client);
+		if (ret)
+			dev_err(&client->dev, "power up of the LNB port's demodulator failed=%d", ret);
+	}
+	return ret;
+}
+
+static int si2183_sleep(struct neumo_dvb_frontend *fe)
+{
+	struct i2c_client *client = fe->demodulator_priv;
+	struct si2183_dev* state = i2c_get_clientdata(client);
+	int ret = 0;
+
+	if (state->sec_client && si2183_fe_is_sat(fe))
+		si2183_sec_put(state->sec_client);
+
+	mutex_lock(&state->power_lock);
+	state->active_fe &= ~(1 << fe->id);
+	if (!state->active_fe)
+		ret = si2183_power_down(client);
+	mutex_unlock(&state->power_lock);
 	return ret;
 }
 
@@ -1464,7 +1562,8 @@ static int send_diseqc_cmd(struct neumo_dvb_frontend *fe,
 													 u8 cont_tone, u8 tone_burst, u8 burst_sel,
 													 u8 end_seq, u8 msg_len, u8 *msg)
 {
-	struct i2c_client *client = fe->demodulator_priv;
+	/* the port that drives the LNB (TBS 6508: the even partner's) */
+	struct i2c_client *client = si2183_sec_out(fe);
 	struct si2183_cmd cmd;
 	u8 enable = 1;
 	cmd.args[0] = 0x8c;
@@ -1776,6 +1875,8 @@ static int si2183_probe(struct i2c_client *client)
 	state->RF_switch = config->RF_switch;
 	state->rf_in  = config->rf_in;
 	state->nr = config->rf_in;
+	state->sec_client = config->sec_client;
+	mutex_init(&state->power_lock);
 	state->fw_loaded = false;
 	//state->delivery_system = 0;
 	state->snr = 0;

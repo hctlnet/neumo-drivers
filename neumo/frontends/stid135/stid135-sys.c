@@ -591,9 +591,9 @@ static ssize_t stv_demod_show(struct kobject *kobj, struct kobj_attribute *attr,
 				int frac = (count * 1000 + 499) / tot;
 				if(frac >=1) {
 					if(is_start)
-						ret += sprintf(buf+ret," %d (%d%%)", i, frac);
+						ret += sprintf(buf+ret," %d (%d.%d%%)", i, frac / 10, frac % 10);
 					else
-						ret += sprintf(buf+ret,"; %d (%d%%)", i, frac);
+						ret += sprintf(buf+ret,"; %d (%d.%d%%)", i, frac / 10, frac % 10);
 					is_start = false;
 				}
 			}
