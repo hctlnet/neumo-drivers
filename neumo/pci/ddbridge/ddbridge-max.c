@@ -226,7 +226,7 @@ static int max_set_input_unlocked(struct neumo_dvb_frontend *fe, int in)
 	struct ddb_dvb *dvb = &port->dvb[input->nr & 1];
 	int res = 0;
 
-	if (in > 3)
+	if (in < 0 || in > 3)
 		return -EINVAL;
 	//lnb_set_tone(dev, port->lnr, input->nr, SEC_TONE_OFF);
 
