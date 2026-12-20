@@ -265,6 +265,17 @@ entry for the card MAC only applies after that; if a card does not initialise at
 speed, use i2c_speed_board or i2c_speed. The former parameter tbs6909x_i2c_speed=4 is still
 accepted and means i2c_speed_board=22:4.
 
+## LNB supply of unused inputs (stid135)
+When an rf input is no longer in use, the driver switches its LNB supply off. On a TBS6909X,
+switching it on again disturbs the other inputs: demods on an input with a unicable LNB lost up
+to 20 ms of data, how much depends on the user band. The module parameter `lnb_keep_13v` is a
+bitmask of the inputs whose supply goes to 13V instead of off, e.g., 1 for input 0 and 5 for
+inputs 0 and 2. It applies to all cards with this chip and can be changed at any time:
+```
+    echo 1 | sudo tee /sys/module/stid135/parameters/lnb_keep_13v
+    # permanently: "options stid135 lnb_keep_13v=1" in a file in /etc/modprobe.d
+```
+
 ## Additional information and configuration via sysfs
 * Through /sys/module/stid135/... it is possible to figure out which adapter belongs to which
   card. There is no guarantee that the directory layout and content will have this specific

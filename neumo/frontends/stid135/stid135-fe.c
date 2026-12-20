@@ -78,6 +78,10 @@ static int bbframes_auto=0; //switch to bbframes on multistreams
 module_param(bbframes_auto, int, 0644);
 MODULE_PARM_DESC(bbframes_auto, "Always tune using blindscan (default:0 - disabled)");
 
+static int lnb_keep_13v=0;
+module_param(lnb_keep_13v, int, 0644);
+MODULE_PARM_DESC(lnb_keep_13v, "Bitmask of the rf inputs whose LNB supply goes to 13V instead of off when no longer in use (default:0)");
+
 static unsigned int ts_nosync;
 module_param(ts_nosync, int, 0644);
 MODULE_PARM_DESC(ts_nosync, "TS FIFO Minimum latence mode (default:off)");
@@ -150,6 +154,15 @@ char* voltage_str(enum fe_sec_voltage voltage) {
 	case SEC_VOLTAGE_18:
 		return "18V";
 	}
+}
+
+/*
+	The voltage of an rf_in which is no longer in use. On a TBS6909X, switching the LNB supply of
+	one rf_in on makes demods on another rf_in lose data (up to 20ms with a unicable LNB there);
+	changing it between 13V and 18V does not.
+*/
+static enum fe_sec_voltage idle_voltage(int rf_in_no) {
+	return (lnb_keep_13v & (1 << rf_in_no)) ? SEC_VOLTAGE_13 : SEC_VOLTAGE_OFF;
 }
 
 int active_rf_in_no(struct stv* state) {
@@ -926,11 +939,12 @@ static enum fe_ioctl_result stid135_select_rf_in_(struct stv* state, struct fe_r
 				state_dprintk("chip %d busy: leaving the tone of rf_in=%d on\n", old_chip->chip_no, old_rf_in_no);
 			if(locked)
 				chip_chip_unlock(old_chip);
+			old_rf_in->voltage = idle_voltage(old_rf_in_no);
 			if(old_chip->set_voltage) {
-				state_dprintk("old rf_in no longer in use: rf_in=%d; VOLTAGE OFF\n", old_rf_in_no);
-				old_chip->set_voltage(old_chip->i2c, SEC_VOLTAGE_OFF, old_rf_in_no);
+				state_dprintk("old rf_in no longer in use: rf_in=%d; VOLTAGE %s\n", old_rf_in_no,
+											voltage_str(old_rf_in->voltage));
+				old_chip->set_voltage(old_chip->i2c, old_rf_in->voltage, old_rf_in_no);
 			}
-			old_rf_in->voltage = SEC_VOLTAGE_OFF;
 			old_rf_in->tone = SEC_TONE_OFF;
 			old_rf_in->controlling_chip = NULL;
 			old_rf_in->sec_configured = false;
@@ -2285,6 +2299,8 @@ static int stid135_set_voltage(struct neumo_dvb_frontend* fe, enum fe_sec_voltag
 
 	if(!state->is_master && (rf_in->unicable_mode && voltage !=  SEC_VOLTAGE_OFF))
 		 state_dprintk("Allowing sklave to change voltage for unicable signalling");
+	if(voltage == SEC_VOLTAGE_OFF)
+		voltage = idle_voltage(rf_in->rf_in_no);
 	if(state->chip->set_voltage) {
 		int old_voltage;
 		bool voltage_was_on;
