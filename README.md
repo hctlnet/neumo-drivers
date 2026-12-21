@@ -11,7 +11,10 @@ What `main` adds:
 
 - **DigitalDevices cards:** the ddbridge driver of
   [dddvb](https://github.com/DigitalDevices/dddvb) 0.9.42 in this tree, so that
-  they and TBS cards run in one computer with one set of modules.
+  they and TBS cards run in one computer with one set of modules. DVB-C and
+  DVB-T/T2 on their frontends of several standards: the frequency and symbol
+  rate limits follow the delivery system tuned; before, the first one listed
+  (DVB-S) counted for all and every cable or terrestrial tune was refused.
 - **TBS 6508 (si2183, RDA5816):**
   - both tuners of a pair (0/1, 2/3, 4/5, 6/7) switch the LNB voltage of the
     satellite input they share and send their tone and DiSEqC messages through
@@ -71,8 +74,8 @@ What `main` adds:
 - **Build:** without warnings against Linux 6.18 and 7.3.
 
 In use with tvheadend: a TBS 6909X (Linux 6.18), and a TBS 6508 (DVB-S/S2)
-together with a DigitalDevices MAX M8E (Linux 7.3). Other cards were not tried
-with these changes.
+together with a DigitalDevices MAX M8E (DVB-S/S2 and DVB-C, Linux 7.3). Other
+cards were not tried with these changes.
 
 # What is this?
 This repository contains the neumo drivers for TBS dvb cards.
