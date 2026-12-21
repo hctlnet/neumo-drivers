@@ -941,32 +941,43 @@ static int neumo_dvb_frontend_start(struct neumo_dvb_frontend* fe)
 	return 0;
 }
 
-static bool is_sat_fe(struct neumo_dvb_frontend* fe) {
-	int i;
-	for (i=0; i< sizeof(fe->ops.delsys)/sizeof(fe->ops.delsys); ++i) {
-		switch(fe->ops.delsys[i]) {
-		case SYS_DVBS:
-		case SYS_DVBS2:
-		case SYS_DVBS2X:
-			return true;
-		}
+/*
+ * The delivery system being tuned decides, not the first one the frontend
+ * lists: a frontend of several standards (DD MCI: DVB-S/S2 first, then
+ * DVB-C and DVB-T/T2) takes kHz and a symbol rate for some of them only.
+ * Before one is set, the first one counts.
+ */
+static u32 tuned_delsys(struct neumo_dvb_frontend* fe)
+{
+	u32 delsys = fe->dtv_property_cache.delivery_system;
+
+	return delsys == SYS_UNDEFINED ? fe->ops.delsys[0] : delsys;
+}
+
+static bool is_sat_fe(struct neumo_dvb_frontend* fe)
+{
+	switch (tuned_delsys(fe)) {
+	case SYS_DVBS:
+	case SYS_DVBS2:
+	case SYS_DVBS2X:
+	case SYS_TURBO:
+	case SYS_DSS:
+	case SYS_ISDBS:
+	case SYS_DCII:
+	case SYS_AUTO:
+		return true;
 	}
 	return false;
 }
 
-static bool is_symbol_rate_fe(struct neumo_dvb_frontend* fe) {
-	int i;
-	for (i=0; i< sizeof(fe->ops.delsys)/sizeof(fe->ops.delsys); ++i) {
-		switch(fe->ops.delsys[i]) {
-		case SYS_DVBS:
-		case SYS_DVBS2:
-		case SYS_TURBO:
-		case SYS_DVBC_ANNEX_A:
-		case SYS_DVBC_ANNEX_C: //symbol rate == 0 is allowed - driver should do right thing
-			return true;
-		}
+static bool is_symbol_rate_fe(struct neumo_dvb_frontend* fe)
+{
+	switch (tuned_delsys(fe)) {
+	case SYS_DVBC_ANNEX_A:
+	case SYS_DVBC_ANNEX_C: //symbol rate == 0 is allowed - driver should do right thing
+		return true;
 	}
-	return false;
+	return is_sat_fe(fe);
 }
 
 static void dvb_frontend_get_frequency_limits(struct neumo_dvb_frontend* fe,
