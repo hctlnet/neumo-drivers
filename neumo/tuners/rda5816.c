@@ -4,7 +4,7 @@
 
 struct rda5816_priv{
 	struct i2c_adapter*i2c;
-	struct rda5816_config*cfg;
+	const struct rda5816_config*cfg;
 	bool init_done;
 };
 
@@ -64,6 +64,44 @@ static int rda5816_rdm(struct rda5816_priv *priv, u8 addr, u8 *buf, int len)
 static int rda5816_rd(struct rda5816_priv *priv, u8 addr, u8 *data)
 {
 	return rda5816_rdm(priv, addr, data, 1);
+}
+
+/*
+ * Clear and set bits of one register of the tuner half at i2c_adr. The two
+ * halves of the chip have a frontend each, and the first half also sets up
+ * registers of the second one. The bus stays locked from the read to the
+ * write, so that the other frontend cannot change the register in between.
+ */
+static int rda5816_update(struct rda5816_priv *priv, u8 i2c_adr, u8 addr,
+		u8 clear, u8 set)
+{
+	int ret;
+	u8 data;
+	u8 buf[] = { addr, 0 };
+	struct i2c_msg rd[] = {
+		{ .addr = i2c_adr, .flags = 0,
+			.buf = &addr, .len = 1 },
+		{ .addr = i2c_adr, .flags = I2C_M_RD,
+			.buf = &data, .len = 1 }
+	};
+	struct i2c_msg wr = {
+		.addr = i2c_adr,
+		.flags = 0, .buf = buf, .len = 2 };
+
+	i2c_lock_bus(priv->i2c, I2C_LOCK_SEGMENT);
+	ret = __i2c_transfer(priv->i2c, rd, 2);
+	if (ret >= 0) {
+		buf[1] = (data & ~clear) | set;
+		ret = __i2c_transfer(priv->i2c, &wr, 1);
+	}
+	i2c_unlock_bus(priv->i2c, I2C_LOCK_SEGMENT);
+	if (ret < 0) {
+		dev_warn(&priv->i2c->dev,
+			"%s: i2c update err(%i) @0x%02x\n",
+			KBUILD_MODNAME, ret, addr);
+		return ret;
+	}
+	return 0;
 }
 
 static int rda5816_init(struct neumo_dvb_frontend *fe)
@@ -269,10 +307,7 @@ static int rda5816_init(struct neumo_dvb_frontend *fe)
 
 	 rda5816_wr(priv,0x04,0x85);  // enable current channel of dual-channel tuner
 	if(priv->cfg->i2c_adr==0x8){
-	 priv->cfg->i2c_adr=0x9;
-	 rda5816_rd(priv,0x04,&buffer);   //address^0x02
-	 rda5816_wr(priv,0x04,(buffer|0x80));  // address^0x02 enable adjacent channel of dual-channel tuner
-	 priv->cfg->i2c_adr=0x8;
+	 rda5816_update(priv,0x9,0x04,0x00,0x80);  // enable adjacent channel of dual-channel tuner
  	}
 
  	msleep(10); //Wait 10ms;
@@ -281,10 +316,7 @@ static int rda5816_init(struct neumo_dvb_frontend *fe)
 	if(priv->cfg->i2c_adr==0x8){
 	  rda5816_rd(priv,0x65,&buffer);
 	  rda5816_wr(priv,0x65,(buffer|0x6));
-	  priv->cfg->i2c_adr=0x9;
-	  rda5816_rd(priv,0x65,&buffer);
-	  rda5816_wr(priv,0x65,(buffer&0xF9));
-	  priv->cfg->i2c_adr=0x8;
+	  rda5816_update(priv,0x9,0x65,0x06,0x00);
 	}
 	priv->init_done = 1;
 
@@ -299,19 +331,14 @@ static int rda5816_init(struct neumo_dvb_frontend *fe)
  */
 static void rda5816_set_pll(struct rda5816_priv *priv, u32 khz)
 {
-	u8 buffer;
 	u32 div;
 
-	rda5816_rd(priv, 0x65, &buffer);
 	if (khz / 1000 > 1075) {
-		buffer &= 0xF7;
-		buffer |= 0x10;
+		rda5816_update(priv, priv->cfg->i2c_adr, 0x65, 0x08, 0x10);
 	} else {
-		buffer &= 0xEF;
-		buffer |= 0x08;
+		rda5816_update(priv, priv->cfg->i2c_adr, 0x65, 0x10, 0x08);
 		khz *= 2;
 	}
-	rda5816_wr(priv, 0x65, buffer);
 
 	/* crystal: 27 MHz or 24 MHz */
 	div = (u32)div_u64((u64)khz << 21, priv->cfg->xtal ? 27000 : 24000);
@@ -494,7 +521,7 @@ static const struct neumo_dvb_tuner_ops rda5816_tuner_ops = {
 };
 
 struct neumo_dvb_frontend *rda5816_attach(struct neumo_dvb_frontend *fe,
-		struct rda5816_config *cfg, struct i2c_adapter *i2c)
+		const struct rda5816_config *cfg, struct i2c_adapter *i2c)
 {
 	struct rda5816_priv *priv = NULL;
 	int ret;

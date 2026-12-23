@@ -10,6 +10,6 @@ struct rda5816_config{
 };
 
 extern struct neumo_dvb_frontend *rda5816_attach(struct neumo_dvb_frontend *fe,
-		struct rda5816_config *cfg, struct i2c_adapter *i2c);
+		const struct rda5816_config *cfg, struct i2c_adapter *i2c);
 
 #endif
