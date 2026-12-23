@@ -643,11 +643,18 @@ static int si2183_spectrum_init(struct neumo_dvb_frontend *fe, struct blindscan_
 	memset(bs, 0, sizeof(struct blindscan_state));
 	si2183_stop_task(fe); //clean up
 
+	/* an empty or reversed range, or more points than one allocation holds */
+	if (p->scan_end_frequency <= p->scan_start_frequency ||
+			num_freq > KMALLOC_MAX_SIZE / sizeof(ss->freq[0]))
+		return -EINVAL;
+
 	ss->spectrum_len = num_freq;
 	ss->spectrum_max_len = ss->spectrum_len;
 	ss->freq = kzalloc(ss->spectrum_len * (sizeof(ss->freq[0])), GFP_KERNEL);
 	ss->spectrum = kzalloc(ss->spectrum_len * (sizeof(ss->spectrum[0])), GFP_KERNEL);
 	if (!ss->freq || !ss->spectrum) {
+		/* leave no points to read: free the buffers, length 0 */
+		si2183_stop_task(fe);
 		return -ENOMEM;
 	}
 	dprintk("num_freq=%d", num_freq);
@@ -1232,7 +1239,7 @@ int si2183_spectrum_start(struct neumo_dvb_frontend *fe,
 	si2183_release_sat_agc(client);
 	ret = si2183_spectrum_init(fe, bs);
 	if (ret) {
-		dprintk("ERROR no memory for the spectrum");
+		dprintk("ERROR the spectrum could not be set up: %d", ret);
 		goto _exit;
 	}
 	while (scan_status->buz == Si2183_SCAN_STATUS_RESPONSE_BUZ_BUSY) {
@@ -1393,6 +1400,10 @@ int si2183_spectrum_start(struct neumo_dvb_frontend *fe,
 	 kfree(temp_freq);
 	 kfree(temp_rf_level);
 	 *status = FE_HAS_SIGNAL|FE_HAS_CARRIER|FE_HAS_VITERBI|FE_HAS_SYNC|FE_HAS_LOCK;
+	 /* The caller waits for these bits. After an error there are no points
+	  * to read, and FE_TIMEDOUT tells it that the acquisition failed. */
+	 if (ret)
+		 *status |= FE_TIMEDOUT;
 	return ret;
 
 }
