@@ -1252,7 +1252,8 @@ int si2183_spectrum_start(struct neumo_dvb_frontend *fe,
 			vprintk("count=%d", count);
 		}
 	}
-	if(si2183_scan_action(client, bs->action, bs->seek_freq)) {
+	ret = si2183_scan_action(client, bs->action, bs->seek_freq);
+	if (ret) {
 		dprintk("Scan action failed");
 		goto _exit;
 	}
@@ -1321,6 +1322,7 @@ int si2183_spectrum_start(struct neumo_dvb_frontend *fe,
 				}
 			 case Si2183_SCAN_STATUS_RESPONSE_SCAN_STATUS_ERROR:
 				 dprintk("ERROR");
+				 ret = -EIO;
 				 goto _exit;
 				 break;
 
@@ -1371,7 +1373,8 @@ int si2183_spectrum_start(struct neumo_dvb_frontend *fe,
 					 }
 				 }
 				 dprintk("len=%d/%d", ss->spectrum_len, ss->spectrum_max_len);
-				 if(si2183_scan_action(client, bs->action, bs->seek_freq)) {
+				 ret = si2183_scan_action(client, bs->action, bs->seek_freq);
+				 if (ret) {
 					 dprintk("Scan action failed");
 					 goto _exit;
 				 }
@@ -1387,7 +1390,8 @@ int si2183_spectrum_start(struct neumo_dvb_frontend *fe,
 			 }
 			 vprintk("skip_resume=%d", bs->skip_resume);
 			 if (bs->skip_resume == false) {
-				 if(si2183_scan_action(client, bs->action, bs->seek_freq)) {
+				 ret = si2183_scan_action(client, bs->action, bs->seek_freq);
+				 if (ret) {
 					 dprintk("scan action failed");
 					 goto _exit;
 				 }
@@ -1400,8 +1404,9 @@ int si2183_spectrum_start(struct neumo_dvb_frontend *fe,
 	 kfree(temp_freq);
 	 kfree(temp_rf_level);
 	 *status = FE_HAS_SIGNAL|FE_HAS_CARRIER|FE_HAS_VITERBI|FE_HAS_SYNC|FE_HAS_LOCK;
-	 /* The caller waits for these bits. After an error there are no points
-	  * to read, and FE_TIMEDOUT tells it that the acquisition failed. */
+	 /* The caller waits for these bits. After an error there are no points or
+	  * not all of them, and FE_TIMEDOUT tells the caller that the acquisition
+	  * has failed. */
 	 if (ret)
 		 *status |= FE_TIMEDOUT;
 	return ret;

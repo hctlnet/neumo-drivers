@@ -1511,9 +1511,12 @@ static int si2183_tune(struct neumo_dvb_frontend *fe, bool re_tune,
 	int ret;
 	*delay = HZ / 5;
 	if (re_tune) {
-		int ret = si2183_set_frontend(fe);
-		if (ret)
+		ret = si2183_set_frontend(fe);
+		if (ret) {
+			/* *status is still that of the previous mux, possibly a lock */
+			*status = FE_TIMEDOUT;
 			return ret;
+		}
 		//msleep(500);
 	}
 	ret = si2183_read_status(fe, status);
