@@ -717,8 +717,35 @@ static int gold_code_index (int gold_sequence_index)
 	return x_init;
 }
 
+/*
+ * The scrambling sequence of the physical layer, taken from the same
+ * properties and in the same order as in stid135: DTV_PLS_MODE with
+ * DTV_PLS_CODE, then bits 8..27 of the stream id, then
+ * DTV_SCRAMBLING_SEQUENCE_INDEX of the standard API, which is a gold code.
+ * Returns the root code, or 0 to use the default of the chip.
+ */
+static u32 si2183_pls_root_code(struct neumo_dtv_frontend_properties *c)
+{
+	bool gold = false;
+	u32 code = 0;
 
-
+	if (c->pls_mode == 0 || c->pls_mode == 1) {
+		gold = c->pls_mode == 1;
+		code = c->pls_code & 0x3FFFF;
+		/* The default sequence (gold 0, which is root 1), given by its number
+		 * or as a mode without a code. The code is -1 in that case. */
+		if (c->pls_code < 0 || code == (gold ? 0 : 1))
+			return 0;
+	} else if (c->stream_id != NO_STREAM_ID_FILTER && (c->stream_id & 0x0fffff00)) {
+		gold = (c->stream_id >> 26) & 3;
+		code = (c->stream_id >> 8) & 0x3FFFF;
+	} else if (c->scrambling_sequence_index) {
+		gold = true;
+		code = c->scrambling_sequence_index & 0x3FFFF;
+	}
+	vprintk("%s code %u", gold ? "gold" : "root", code);
+	return gold ? gold_code_index(code) : code;
+}
 
 static int si2183_set_dvbs(struct neumo_dvb_frontend *fe)
 {
@@ -728,7 +755,7 @@ static int si2183_set_dvbs(struct neumo_dvb_frontend *fe)
 	struct si2183_cmd cmd;
 	int ret;
 	u16 prop;
-	u32 pls_mode, pls_code;
+	u32 pls_code;
 	if(state->LED_switch)
 		state->LED_switch(state->base->i2c,2);
 
@@ -789,14 +816,8 @@ static int si2183_set_dvbs(struct neumo_dvb_frontend *fe)
 			dev_warn(&client->dev, "dvb-s2: err selecting stream_id");
 
 		/* pls selection */
-		pls_mode = c->stream_id == NO_STREAM_ID_FILTER ? 0 : (c->stream_id >> 26) & 3;
-		pls_code = c->stream_id == NO_STREAM_ID_FILTER ? 0 : (c->stream_id >> 8) & 0x3FFFF;
-		if (pls_mode >0) {
-			vprintk("Setting pls_mode=%d pls_code=%d", pls_mode, pls_code);
-			pls_code = gold_code_index(pls_code);
-		}
-
-		vprintk("Setting pls_mode=%d pls_code@=%d", pls_mode, pls_code);
+		pls_code = si2183_pls_root_code(c);
+		vprintk("Setting root code %u", pls_code);
 		cmd.args[0] = 0x73;
 		cmd.args[1] = (pls_code > 0);
 		cmd.args[2] = 0;
