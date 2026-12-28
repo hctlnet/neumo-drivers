@@ -1292,7 +1292,7 @@ static struct stid135_cfg tbs6916_stid135_cfg[] = {
 	},
 
 };
-static struct rda5816_config rda5816_cfg[] = {
+static const struct rda5816_config rda5816_cfg[] = {
 	{
 		.i2c_adr = 0x8,
 		.xtal   = 1,    //1=27M  0=24M
